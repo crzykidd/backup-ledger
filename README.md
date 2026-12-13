@@ -15,7 +15,7 @@ compromised**, plus a small server that tells you whether they actually happened
 | **Agent** (on the backed-up host) | an `age` **public** key, a **write-only** storage key, a report token | collect, encrypt, **add** new objects | read, list, delete or overwrite past backups; decrypt anything |
 | **Storage bucket** | ciphertext only, with **default object lock** and **lifecycle rules** | keep each object for its lock period, then prune it | be pruned early by the agent or the server |
 | **Server** | **list-only** storage keys, report-token hashes | verify that the newest object exists, detect missed runs, alert | read, decrypt or delete backups |
-| **You** | the `age` **identity** (private key), an admin/restore key, kept offline | restore | — |
+| **You** | the `age` **identity** (private key), an admin key (used by the key helper on your workstation) and a restore key, kept offline | restore, mint keys | — |
 
 Put plainly: **the agent can only add, the server can only list, only you can decrypt.**
 A compromised host can stop backing up (the server notices) but can't erase or read
@@ -26,18 +26,25 @@ never by anything running in your lab.
 
 One repo, one Python package, **two images** on the same version:
 
-- **agent** — `ghcr.io/crzykidd/backup-ledger-agent`. Collects from configured sources
-  (`postgres` via `pg_dump` over the network, `sqlite` via `.backup`, `files` from a
-  read-only mount, `dir` for files an app already produced), bundles them with a
-  `manifest.json`, skips the upload if nothing changed, encrypts with `age`, uploads with
-  a plain S3 `PutObject`, and reports. Runs as a sidecar, a standalone scheduler, or a
-  one-shot from cron/systemd. No Docker socket, no `docker exec`. Works without the
-  server.
-- **server** — `ghcr.io/crzykidd/backup-ledger-server`. Web UI + API with its own login.
-  Receives run reports, **independently verifies** each job by listing the bucket (a
-  report is a claim; the listing is the truth), detects missed runs, keeps run history
-  with redacted log tails, exposes per-job health endpoints for any monitor, and can send
-  webhook/ntfy alerts.
+- **agent** — `ghcr.io/crzykidd/backup-ledger-agent`. One sidecar per service. Collects
+  through a few **source primitives** (`postgres` and `mysql` dumps over the network,
+  `sqlite` via the backup API, `files` from a read-only mount, `dir` for files an app
+  already produced, `http` to trigger an app's own backup), **recipes** that turn those
+  into one-line presets per app (Forgejo, Gitea, Home Assistant, Sonarr, Radarr, …), and
+  a **`command` source** for anything else: an operator script run with a scrubbed
+  environment that never sees the storage keys. Bundles everything with a
+  `manifest.json`, encrypts with `age`, uploads every run with a plain S3 `PutObject`,
+  and reports. Runs as a sidecar, a standalone scheduler, or a one-shot from
+  cron/systemd. No Docker socket, no `docker exec`. Works without the server.
+- **server** — `ghcr.io/crzykidd/backup-ledger-server`. The central status page:
+  receives run reports, **independently verifies** each job by listing the bucket (a
+  report is a claim; the listing is the truth), detects missed runs, alerts via
+  webhook/ntfy, and exposes per-job health endpoints for any monitor. Jobs register
+  themselves on their first report. The v1 UI is read-only with no user accounts; put it
+  behind your reverse proxy's forward-auth or keep it on the LAN.
+- **operator CLI** — `backup-ledger keys create --job <job>` runs on your workstation
+  with the admin key, creates the job's write-only keys and report token, and prints the
+  sidecar's `.env` block. The admin key never goes near the agent or server.
 
 Destinations: any S3-compatible store. Backblaze B2 is the reference; AWS S3, Cloudflare
 R2 and MinIO have recipes with their caveats.
