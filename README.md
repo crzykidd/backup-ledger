@@ -33,13 +33,16 @@ One repo, one Python package, **two images** on the same version:
   into one-line presets per app (Forgejo, Gitea, Home Assistant, Sonarr, Radarr, …), and
   a **`command` source** for anything else: an operator script run with a scrubbed
   environment that never sees the storage keys. Bundles everything with a
-  `manifest.json`, encrypts with `age`, uploads every run with a plain S3 `PutObject`,
-  and reports. Runs as a sidecar, a standalone scheduler, or a one-shot from
+  `manifest.json`, encrypts with `age`, uploads with a plain S3 `PutObject` when the
+  content changed or a tier is due (skip-unchanged, with a forced upload at least daily),
+  and reports. A tier ladder (`frequent` / `daily` / `weekly` / `long`, one locked
+  bucket each) keeps hourly schedules from multiplying long-locked storage. Runs as a sidecar, a standalone scheduler, or a one-shot from
   cron/systemd. No Docker socket, no `docker exec`. Works without the server.
 - **server** — `ghcr.io/crzykidd/backup-ledger-server`. The central status page:
   receives run reports, **independently verifies** each job by listing the bucket (a
-  report is a claim; the listing is the truth), detects missed runs, alerts via
-  webhook/ntfy, and exposes per-job health endpoints for any monitor. Jobs register
+  report is a claim; the listing is the truth), tells "nothing changed" (verified
+  against the last object) apart from "didn't run" and "stopped uploading", detects
+  missed runs, alerts via webhook/ntfy, and exposes per-job health endpoints for any monitor. Jobs register
   themselves on their first report. The v1 UI is read-only with no user accounts; put it
   behind your reverse proxy's forward-auth or keep it on the LAN.
 - **operator CLI** — `backup-ledger keys create --job <job>` runs on your workstation

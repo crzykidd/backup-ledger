@@ -5,6 +5,115 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ---
 
+## 2026-12-13 — Skip-unchanged reinstated, with `max_upload_age`
+
+- **What.** Supersedes "Drop skip-unchanged; every scheduled run uploads" (below). Each
+  run still collects and hashes everything and computes a `content_hash` over the
+  collected content only (sorted source name, relative path, size, SHA-256; no tar
+  metadata, timestamps, host, run id or agent version). If it equals the hash of the
+  last **successfully uploaded** bundle, that upload is younger than `max_upload_age`
+  (default 24 h), and no tier is due, nothing is uploaded and the run reports
+  `unchanged`. `upload.skip_unchanged: true` by default. The decision uses local state
+  only; the agent never lists or heads the bucket. Lost state means no last hash, so the
+  agent uploads. A change of recipient set or tier set also forces an upload, so a key
+  rotation takes effect on the next run rather than after `max_upload_age`. The hash
+  goes in the manifest and the report, not in the object key.
+- **Why.** The maintainer wants sub-daily (down to hourly) schedules that only store
+  data when it changed. Every-run uploads at hourly cost ~216 GB for a 300 MB job with a
+  30-day lock (design §8). The objection last time was that a skip makes "no new
+  object" ambiguous; the server resolves that, because it holds both the reports and the
+  listing (next entry). Hashing collected content makes the failure mode safe: a
+  non-byte-stable dump only causes a false "changed" (an extra upload); a false
+  "unchanged" can't happen for content, and `max_upload_age` bounds everything else.
+- **Rejected:** true incrementals / per-file deltas — chain fragility (one lost or
+  corrupt link breaks every later restore), lifecycle pruning a base object that later
+  deltas still need, needing to read or list the remote to build a delta (the agent
+  can't), and little gain for single-file DB dumps, which a per-file delta would
+  re-ship whole on any change. Putting the hash in the object key — list-key holders
+  would learn which objects hold identical data.
+
+## 2026-12-13 — Server verifies `unchanged` runs; `stale` state
+
+- **What.** An `unchanged` report carries `content_hash` and `unchanged_since` (the
+  `run_id`, object keys and size of the upload it matches). The server checks that
+  object is still the **current** version with the recorded size and that the earlier
+  report's `content_hash` matches → verified-unchanged. Missing or hidden → an
+  inconsistency alert. A job whose reports keep arriving but whose newest verified
+  upload is older than the effective `max_upload_age` + one interval + grace is
+  **`stale`**. The bucket-only age check per tier uses the tier's upload interval
+  (`max_upload_age` for the finest tier), not the schedule interval. The effective
+  `max_upload_age` is `min(reported, max_upload_age_limit)` from `server.yml` (default
+  48 h), so an agent can't widen its own window. Status vocabulary defined once in
+  design §6.3: `running`, `uploaded`, `unchanged`, `failed`, `overlap`, `missed`,
+  `not verified`, `stale`. The report status `success` is renamed `uploaded` (nothing
+  released yet, so `api_revision` stays 1).
+- **Why.** This is what makes skips explainable: "nothing changed" (verified against an
+  existing object) vs "didn't run" (`missed`) vs "says it ran but nothing is there"
+  (`not verified` / inconsistency) vs "keeps saying unchanged but stopped uploading"
+  (`stale`). The report stays a claim; `unchanged` is a claim checked against evidence,
+  bounded in time.
+- **Also.** Server-side run-history retention (`history.unchanged_days` 90,
+  `history.keep_days` 730) because an hourly job writes ~8,760 runs a year;
+  `unchanged` runs store no per-source rows.
+
+## 2026-12-13 — Tier ladder: `frequent` / `daily` / `weekly` / `long`
+
+- **What.** Supersedes "Run-tier gap: the week's first bundle goes to both buckets"
+  (below), which it generalises. `frequent` (optional) gets every upload; `daily` the
+  first upload of each day, or every upload when `frequent` isn't used; `weekly` the
+  first of each ISO week; `long` (optional) the first of each month. Each tier is its
+  own bucket. A periodic tier with no upload in its current period (job `TZ`, local
+  state) is **due**, and a due tier forces an upload even if nothing changed; the same
+  ciphertext goes to the finest tier and every due tier. Design §4.6 has the decision
+  table.
+- **Why.** Hourly uploads into a 30-day bucket multiply locked storage by 24. With a
+  3-day `frequent` tier the same hourly job stores ~38 GB without skip and ~18 GB when
+  idle (design §8). Forcing due tiers means every tier gets an object every period even
+  for data that never changes, so the bucket-only check stays one rule per tier.
+- **Rejected:** a separate sub-daily prefix in the daily bucket (lock is per bucket);
+  letting due tiers receive only the due copy without the finest tier (the finest tier
+  would then have gaps and the server's `unchanged` reference could live in different
+  tiers).
+
+## 2026-12-13 — Tier naming: rename `run` to `daily`, add `frequent` below it
+
+- **What.** The finest always-present tier is now `daily` (was `run`); the optional
+  sub-daily tier is `frequent`. Env vars follow (`BL_DAILY_KEY_ID`, `BL_FREQUENT_KEY_ID`).
+- **Why.** Someone with only nightly jobs configures `daily` + `weekly` and never meets
+  `frequent`; every tier name says what lands in it. Keeping `run` as the finest tier
+  and adding `daily` between would make nightly-only users either carry a redundant
+  `run` bucket or have `run` mean "daily" for them and "hourly" for others, and the
+  names would describe nothing.
+- **Rejected:** `run` + `daily` + `weekly` (above); `hourly` instead of `frequent` (the
+  tier also serves every-4-hours or every-15-minutes schedules).
+
+## 2026-12-13 — Interval-scaled jitter and grace; overlaps; hourly floor
+
+- **What.** `jitter` default `min(10m, 10% of interval)`, rejected if ≥ the interval.
+  Missed-run grace `max(5m, 25% of interval)` + jitter, capped at 1 h, overridable per
+  job in `server.yml`. A tick that fires while a run is still going isn't started; the
+  agent records an `overlap`, reports it next time, and the server alerts after 3 in a
+  row. Hourly is the finest supported schedule; sub-hourly cron is accepted but
+  unsupported for full dumps. Minute-level recovery points belong to the database's own
+  PITR tooling, whose output a `dir` source can ship.
+- **Why.** Fixed 10 min jitter and 1 h grace were sized for nightly jobs; on an hourly
+  job they'd eat most of the interval. Queuing overlapped ticks would hide a schedule
+  that's tighter than the job; skipping and reporting makes it visible.
+- **Rejected:** queuing the overlapped tick to run right after (can snowball); a
+  separate "continuous" mode in the agent (that's what PITR tools are for).
+
+## 2026-12-13 — One sidecar = one job = one schedule (confirmed)
+
+- **What.** Confirmed by the maintainer (2026-12-13). An agent config has one `job`
+  and one `schedule`; there are no per-source schedules. An hourly database backup next
+  to a nightly full backup is two sidecars (`forgejo-db`, `forgejo`), each with its own
+  state, keys and token. Several jobs or schedules per agent is deferred to "Later".
+- **Why.** Config, local state, `/healthz`, the report token and the write keys all stay
+  one-to-one with a job; a second sidecar is cheap.
+- **Rejected for now:** several jobs in one agent config (more config surface, shared
+  state and health across jobs, keys per job inside one container); per-source
+  schedules (same problems, plus a bundle that no longer matches one run).
+
 ## 2026-12-13 — Report tokens minted operator-side; server holds only hashes in config
 
 - **What.** The report token is minted on the operator's workstation
@@ -20,6 +129,9 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ## 2026-12-13 — Run-tier gap: the week's first bundle goes to both buckets
 
+> Superseded by "Tier ladder: `frequent` / `daily` / `weekly` / `long`" (above); `run`
+> is now `daily`.
+
 - **What.** Every run uploads to the `run` bucket. The first run of the ISO week also
   uploads the same ciphertext to the `weekly` bucket (and the month's first to `long`,
   if enabled). The bundle is encrypted once into the local bundle file and uploaded
@@ -32,6 +144,9 @@ top. One entry per decision. The why and what was rejected, not the diff.
   buckets (needs read rights).
 
 ## 2026-12-13 — Object key uses a short run id, not a content hash
+
+> Partly superseded by "Skip-unchanged reinstated" (above): `content_hash` is back in the
+> manifest and the report. It stays out of the object key, as decided here.
 
 - **What.** `<job>/<tier>/<YYYY>/<MM>/<YYYYMMDDTHHMMSSZ>-<run_id[:8]>.tar.zst.age`.
   `content_hash` is gone from the key, the manifest and the report.
@@ -67,6 +182,8 @@ top. One entry per decision. The why and what was rejected, not the diff.
   server, the opposite of the security model).
 
 ## 2026-12-13 — Drop skip-unchanged; every scheduled run uploads
+
+> Superseded by "Skip-unchanged reinstated, with `max_upload_age`" (above).
 
 - **What.** No content-hash skip, no `max_skip_age`, no `skipped` status.
 - **Why.** Storage is cents per month at the sizes involved (design §8). The skip cost a
@@ -105,6 +222,9 @@ top. One entry per decision. The why and what was rejected, not the diff.
 ---
 
 ## 2026-12-13 — Tiers are buckets, not prefixes (on B2 and S3)
+
+> Tier names updated by "Tier naming" (above): `run` is now `daily`, plus optional
+> `frequent`.
 
 - **What.** The run/weekly split was first planned as two prefixes in one bucket with
   different locks. Default object lock retention is a **bucket** setting on B2 and S3, so

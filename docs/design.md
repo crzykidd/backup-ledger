@@ -44,8 +44,9 @@ a prototype check (see [Prototype checks](#prototype-checks)) before code relies
 ### Non-goals
 
 - **Not a file-sync or general backup tool.** No deduplicated repository, no
-  incremental chains, no browsing of file history. Each run is a self-contained,
-  encrypted bundle. (Restic/kopia/borg do repositories well; see
+  incremental chains, no browsing of file history. Each upload is a self-contained,
+  encrypted bundle; a run whose content hasn't changed uploads nothing rather than a
+  delta. (Restic/kopia/borg do repositories well; see
   [decisions](decisions.md) for why they don't fit the threat model here.)
 - **Not a replacement for hypervisor backups** (Proxmox vzdump / PBS, VM snapshots).
   Those stay the fast local restore layer. backup-ledger is the off-site, tamper-resistant
@@ -58,6 +59,10 @@ a prototype check (see [Prototype checks](#prototype-checks)) before code relies
   tools built for that (e.g. a NAS vendor's own cloud backup).
 - **No orchestration of other containers.** No Docker socket, no `docker exec`, no
   stopping or pausing apps.
+- **Not continuous backup or point-in-time recovery.** The finest supported schedule is
+  **hourly** (§4.9). To lose at most a few minutes of database writes, use the
+  database's own continuous archiving / PITR tooling (WAL archiving, binlog shipping);
+  backup-ledger can ship that tool's output off-site with a `dir` source.
 
 ---
 
@@ -73,8 +78,9 @@ flowchart LR
     script -- "BL_OUTPUT_DIR" --> agent
   end
   subgraph provider["S3-compatible provider"]
-    run[("bucket: run tier<br/>default lock short<br/>lifecycle")]
-    weekly[("bucket: weekly tier<br/>default lock long<br/>lifecycle")]
+    frequent[("bucket: frequent tier (optional)<br/>default lock days<br/>lifecycle")]
+    daily[("bucket: daily tier<br/>default lock weeks<br/>lifecycle")]
+    weekly[("bucket: weekly tier<br/>default lock months<br/>lifecycle")]
   end
   subgraph srv["Server host"]
     proxy["reverse proxy<br/>TLS + forward-auth (UI only)"]
@@ -84,10 +90,12 @@ flowchart LR
   op(["Operator workstation<br/>age identity, restore key,<br/>admin key + key helper<br/>(offline)"])
   mon(["Monitor<br/>(Uptime Kuma, etc.)"])
 
-  agent -- "PutObject every run" --> run
-  agent -- "PutObject, same bundle, first run of week" --> weekly
-  agent -- "POST /api/v1/reports" --> proxy
-  server -- "ListObjectVersions" --> run
+  agent -- "PutObject, every upload (sub-daily jobs)" --> frequent
+  agent -- "PutObject, first upload of the day (every upload without frequent)" --> daily
+  agent -- "PutObject, same bundle, first upload of the week" --> weekly
+  agent -- "POST /api/v1/reports (uploaded / unchanged / failed)" --> proxy
+  server -- "ListObjectVersions" --> frequent
+  server -- "ListObjectVersions" --> daily
   server -- "ListObjectVersions" --> weekly
   mon -- "GET /health/jobs/{job}" --> proxy
   server -- "webhook / ntfy" --> op
@@ -108,7 +116,8 @@ flowchart LR
 ### Flows
 
 - **Data:** app → agent (collect) → staging dir → bundle → `age` → `PutObject` → bucket.
-  Data never passes through the server.
+  Data never passes through the server. A run whose content hasn't changed since the
+  last upload, and for which no tier is due, uploads nothing (§4.1).
 - **Control:** agent → server report (claim). Server → provider listing (evidence).
   Server → monitor (health) and → operator (alerts).
 - **Provisioning:** operator workstation → provider (key helper mints per-job write
@@ -173,37 +182,76 @@ sequenceDiagram
   participant P as Provider
   participant V as Server
   S->>A: tick (cron) or one-shot
-  A->>A: run_id = uuid4, lock (one run at a time)
+  A->>A: run_id = uuid4, lock (one run at a time; a busy lock = overlap, §4.9)
   A-)V: report status=running (best-effort, sent once, not queued)
   A->>A: collect each source into staging/
-  A->>A: build manifest.json (per-file SHA-256)
-  A->>A: tar + zstd + age into one local bundle file
-  A->>P: PutObject to the run bucket (multipart if large)
-  opt first upload of the ISO week (or month, if long is enabled)
-    A->>P: PutObject of the same file to the weekly (long) bucket
+  A->>A: build manifest.json (per-file SHA-256) and content_hash
+  A->>A: decide from local state: unchanged? which tiers are due?
+  alt changed, max_upload_age reached, or a tier is due
+    A->>A: tar + zstd + age into one local bundle file
+    A->>P: PutObject to the finest tier bucket (multipart if large)
+    opt a coarser tier is due (daily / weekly / long)
+      A->>P: PutObject of the same file to each due tier bucket
+    end
+  else unchanged and nothing due
+    A->>A: upload nothing; result = unchanged
   end
   A->>A: keep last N local bundles, clean staging/, update state.json, /healthz
-  A->>V: report final status (queued, retried)
+  A->>V: report final status: uploaded / unchanged / failed (queued, retried)
 ```
 
 1. **Start.** Generate `run_id` (UUID). Take a file lock in the state dir so two runs
-   never overlap. Decide the **tiers**: always `run`; plus `weekly` if no weekly upload
-   has succeeded yet in this ISO week (from local state); plus `long` (if enabled) on
-   the same rule per calendar month. If the state is lost, the agent uploads a weekly —
-   an extra weekly is harmless; a missing one isn't.
+   never overlap; if the lock is held, the tick is not started and is recorded as an
+   **overlap** (§4.9).
 2. **Collect.** Each source writes into `staging/<source-name>/`. A source failure fails
    the run (no partial bundles are shipped) unless that source has `optional: true`, in
    which case it's a warning.
-3. **Manifest.** Hash every collected file (SHA-256) and build `manifest.json` (§4.3).
-4. **Bundle + encrypt.** `tar` → `zstd` → `age`, streamed into one file in `local.path`.
-   That file is the local copy and the upload source.
-5. **Upload.** `PutObject` (multipart if large) of that file to every tier bucket chosen
-   in step 1. **Every scheduled run uploads**; there's no skip-if-unchanged (storage is
-   negligible, §8). The run succeeds only if every upload succeeds. The weekly (long)
-   tier is marked done in state only after its upload returns 200, so a failed weekly
-   upload is retried on the next run.
-6. **Local copy.** Prune `local.path` to the last `local.keep` bundles.
-7. **Report** (§5), update `/healthz`, clean staging.
+3. **Manifest and content hash.** Hash every collected file (SHA-256), build
+   `manifest.json` (§4.3) and compute the run's `content_hash` (§4.3).
+4. **Decide.** From **local state only** (`state.json`; the agent never lists or heads
+   the bucket), work out:
+   - **unchanged?** `content_hash` equals the hash of the last **successfully uploaded**
+     bundle, that upload is younger than `upload.max_upload_age`, and the recipient set
+     and tier set are the same as for that upload (a key rotation or a new tier forces an
+     upload);
+   - **due tiers:** each periodic tier (`daily`, `weekly`, `long`, §4.6) that has had no
+     successful upload in its current period (day / ISO week / month, in the job's
+     `TZ`).
+
+   If the run is unchanged **and** no tier is due, skip to step 7 with result
+   `unchanged`. Otherwise it uploads to the **finest tier** plus every due tier. The full
+   decision table is in §4.6. With `upload.skip_unchanged: false` every run uploads.
+5. **Bundle + encrypt.** `tar` → `zstd` → `age`, streamed into one file in `local.path`.
+   That file is the local copy and the upload source for every tier.
+6. **Upload.** `PutObject` (multipart if large) of that file to each target bucket. The
+   run succeeds only if every upload succeeds. Each tier's period is marked done in
+   state only after its upload returns 200, so a failed weekly upload is retried on the
+   next run. The **last-upload record** (`run_id`, `content_hash`, time, object keys,
+   encrypted size, recipient and tier sets) is replaced only when every upload of the run
+   succeeded.
+7. **Local copy.** Prune `local.path` to the last `local.keep` bundles. (An `unchanged`
+   run builds no bundle, so the newest local bundle is still the one that matches.)
+8. **Report** (§5), update `/healthz`, clean staging.
+
+**Skip-unchanged, in short.** The hash is computed locally and compared with local
+state, so the skip needs no read, list or head rights. The `content_hash` covers **collected content only**, not
+tar metadata, timestamps, host, run id or agent version, which makes the failure mode
+safe: a source that isn't byte-stable (a `pg_dump` whose row order shifts, an app export
+with a timestamp inside) only causes a false "changed" and an extra upload. A false
+"unchanged" can't happen for content. What the hash ignores (file mode, mtime) waits for
+the next forced upload. If the state volume is lost there's no last hash, so the agent
+uploads, and every periodic tier counts as due — an extra weekly is harmless; a missing
+one isn't.
+
+**Why `max_upload_age` (default `24h`).** It forces an upload even when nothing
+changed, so the server never has to accept "unchanged" as evidence for longer than that.
+A broken hash, a corrupted state file or a lying agent can claim "unchanged" for at most
+`max_upload_age`; after that the server expects a new object and flags the job `stale`
+if none appears (§6.3). It must be ≥ the schedule's longest gap between ticks, and well
+below the finest tier's lock and lifecycle age, so the object an `unchanged` run points
+to is still there to verify. (The `daily` tier being due once per calendar day already
+forces about one upload a day; `max_upload_age` is the bound that doesn't depend on tier
+configuration.)
 
 Disk: staging needs free space roughly equal to one uncompressed bundle, plus one
 compressed, encrypted bundle in `local.path`. The agent checks free space before
@@ -421,7 +469,8 @@ sources/<source-name>/...        # as collected
   "job": "forgejo",
   "host": "app-host-1",
   "run_id": "6f1c…",
-  "tiers": ["run", "weekly"],
+  "tiers": ["daily", "weekly"],
+  "content_hash": "sha256:9a4e…",
   "created_at": "2026-12-14T03:00:12Z",
   "agent_version": "0.1.0",
   "api_revision": 1,
@@ -443,12 +492,20 @@ sources/<source-name>/...        # as collected
 
 - The per-file SHA-256 proves integrity at restore: `restore` checks every extracted
   file against it.
+- **`content_hash`:** SHA-256 of the canonical JSON (sorted keys, no whitespace, UTF-8)
+  of the list of `(source name, path relative to the source dir, size, sha256)` for
+  every collected file, sorted by source name then path. It covers **collected content
+  only**: not tar metadata, timestamps, host, run id, agent version or the tier list.
+  It goes in the manifest and in the report (§5.3), never in the object key. It's what
+  skip-unchanged compares (§4.1).
 - **Object key:** `<job>/<tier>/<YYYY>/<MM>/<YYYYMMDDTHHMMSSZ>-<run_id[:8]>.tar.zst.age`.
   The short run id keeps two runs in the same second (a manual `run --once` next to a
-  scheduled one) from colliding, and the run and weekly copies of one bundle share the
-  same name under different tier prefixes. No content hash, hostnames, file names or
-  other plaintext detail beyond job name and time — the object listing is visible to the
-  server and to anyone holding a list key.
+  scheduled one) from colliding, and the copies of one bundle in different tiers share
+  the same name under different tier prefixes. No content hash, hostnames, file names
+  or other plaintext detail beyond job name and time — the object listing is visible to
+  the server and to anyone holding a list key. (With skip-unchanged on, *when* objects
+  appear in the finest tier still hints at when the data changed; see the
+  [threat model](threat-model.md).)
 
 ### 4.4 Encryption
 
@@ -466,7 +523,8 @@ sources/<source-name>/...        # as collected
 
 - A plain **S3 `PutObject`** (multipart above a threshold, default 64 MiB parts) with a
   **write-only key** per tier. No `HeadBucket`, `ListObjects`, `HeadObject` or
-  `GetObject` — the key can't do them, and the agent doesn't need them.
+  `GetObject` — the key can't do them, and the agent doesn't need them. Skip-unchanged
+  and due tiers are decided from local state (§4.1), never by looking at the bucket.
 - Uploads come from the local bundle file (§4.1), so the same ciphertext can go to more
   than one tier bucket, and a failed upload can be retried without collecting again.
 - Sends a checksum (`Content-MD5` or an `x-amz-checksum-*` header) on every upload:
@@ -482,40 +540,77 @@ sources/<source-name>/...        # as collected
 - Aborted multipart uploads are cleaned by a provider rule (B2:
   `daysFromStartingToCancelingUnfinishedLargeFiles`), not by the agent.
 
-### 4.6 Tiers: `run` and `weekly`
+### 4.6 Tiers: the ladder
 
-- **`run`** — every run. Short lock, short lifecycle.
-- **`weekly`** — the first run of each ISO week **also** uploads the same bundle here.
-  Long lock, long lifecycle.
-- Optional **`long`** — the first run of each month also uploads here, for data classes
-  that need years (documents, metering). Off by default.
+Each tier is its **own bucket**: default object lock is a bucket setting on B2 and S3
+(not per prefix), so each tier gets its own default retention. See
+[§8](#8-retention) and [providers](providers.md).
 
-Because the week's first bundle goes to **both** the run and weekly buckets, the run
-tier never has a gap: its newest object is always one schedule interval old at most,
-which keeps verification a single rule per tier (§6.3). The cost is one extra copy of
-one bundle per week in the short-lived run bucket.
+| Tier | Required? | Gets | Period ("due" when no upload yet in the current…) | Example lock / lifecycle |
+|---|---|---|---|---|
+| `frequent` | optional, for sub-daily jobs | every upload | — (never "due"; bounded by `max_upload_age`) | 3 days, governance |
+| `daily` | yes | the first upload of each day, **plus every upload when `frequent` isn't used** | day | 30 days, governance |
+| `weekly` | yes | the first upload of each ISO week | ISO week | 180 days, compliance |
+| `long` | optional | the first upload of each calendar month | month | 7 years, compliance |
 
-Default object lock is a **bucket** setting on B2 and S3 (not per prefix), so each tier
-is its **own bucket** with its own default retention. See [§8](#8-retention) and
-[providers](providers.md).
+- The **finest tier** is `frequent` if the job configures it, otherwise `daily`. Every
+  upload goes to the finest tier. A job with only nightly runs needs just `daily` +
+  `weekly` and never hears about `frequent`.
+- Periods are computed in the job's `TZ`, from local state (§4.1).
+- **Due tiers force an upload.** If any periodic tier is due, the run uploads even if
+  nothing changed, and the **same ciphertext** goes to the finest tier and every due
+  tier (encrypted once, one `PutObject` per bucket). So `daily` and `weekly` get an
+  object every period even for data that never changes, the finest tier never has a
+  planned gap, and the bucket-only check per tier stays one simple rule (§6.3).
+- **Upload interval per tier** (what the server checks, §6.3): the finest tier gets an
+  object at least every `max_upload_age` (plus one schedule interval, since uploads
+  happen on ticks); `daily` (when `frequent` is used) at least every day; `weekly` every
+  ISO week; `long` every month.
+
+**Decision table for one run** (`skip_unchanged: true`; "due" = a periodic tier with no
+upload in its current period; a changed recipient or tier set counts as "changed";
+lost state counts as "changed" with every periodic tier due):
+
+| Content changed since last upload? | `max_upload_age` reached? | Tiers due? | `PutObject` to | Run result |
+|---|---|---|---|---|
+| yes | — | none | finest tier | `uploaded` |
+| yes | — | some | finest tier + each due tier | `uploaded` |
+| no | yes | none | finest tier | `uploaded` |
+| no | yes | some | finest tier + each due tier | `uploaded` |
+| no | no | some | finest tier + each due tier | `uploaded` |
+| no | no | none | **nothing** | `unchanged` |
+
+With `skip_unchanged: false` only the first two rows apply (every run is "changed").
+When `frequent` isn't configured, `daily` is the finest tier and "finest tier + due"
+just means `daily` plus `weekly`/`long` when they're due.
+
+Examples, `frequent` + `daily` + `weekly`, hourly schedule:
+
+- 00:00 Monday (first tick of the day and the ISO week), data unchanged since 23:00
+  Sunday: `daily` and `weekly` are due → one bundle to `frequent`, `daily` and `weekly`.
+- 01:00, unchanged → nothing (`unchanged`).
+- 09:00, changed → `frequent` only.
+- 00:00 Tuesday, unchanged → `daily` due → `frequent` + `daily`.
 
 ### 4.7 Local retention
 
 `local.path` (default `/state/bundles`) keeps the last `local.keep` (default 3) encrypted
 bundles. They are the fastest restore source and need no network. With `keep: 0` the
-bundle is deleted after a successful upload. The agent prunes only its own local copies,
-never anything remote.
+bundle is deleted after a successful upload. An `unchanged` run builds no bundle and
+adds nothing here. The agent prunes only its own local copies, never anything remote.
 
 ### 4.8 `/healthz`
 
 The agent serves `GET /healthz` on `HEALTH_PORT` (default 8080):
 
-- `200 ok` when the last run succeeded and is younger than `health.max_age` (default 2 ×
-  the schedule interval, computed from the cron expression).
+- `200 ok` when the last run succeeded (`uploaded` or `unchanged`) and is younger than
+  `health.max_age` (default 2 × the schedule interval, computed from the cron
+  expression), and the last upload is younger than `max_upload_age` plus one schedule
+  interval.
 - `503 <reason>` otherwise, e.g. `last run failed: postgres: connection refused`,
-  `last success 31h ago`, `starting`.
-- `GET /status` returns the same verdict plus last run, last upload, last error and
-  report-queue depth as JSON.
+  `last success 31h ago`, `last upload 2d ago`, `3 overlaps in a row`, `starting`.
+- `GET /status` returns the same verdict plus last run (and its result), last change,
+  last upload, last error, consecutive overlaps and report-queue depth as JSON.
 
 This works with no server at all, so a plain HTTP monitor is enough for a minimal setup.
 
@@ -527,8 +622,32 @@ This works with no server at all, so a plain HTTP monitor is enough for a minima
 | **Standalone scheduled** | Same container on its own, mounting the paths / reaching the DB over the network | The app isn't in compose |
 | **One-shot** | `backup-ledger-agent run --once` (exits non-zero on failure), triggered by cron or a systemd timer | The host already has a scheduler you trust |
 
-The built-in scheduler adds a random start delay (`jitter`, default up to 10 minutes) so
-many agents don't hit the provider at the same second.
+**One job, one schedule.** An agent config has exactly one `job` and one `schedule`;
+every source in it runs on that schedule. There are no per-source schedules. To back up
+a database hourly and the rest of an app nightly, run **two sidecars** (two jobs), as in
+the §4.10 example. Several jobs or schedules in one agent is a later option (decision
+13).
+
+**Schedule interval.** Where this doc says "the schedule interval", it means the gap
+between consecutive cron ticks; for irregular expressions the agent uses the shortest
+gap for jitter and the longest gap for `max_upload_age` validation.
+
+**Jitter.** The built-in scheduler adds a random start delay so many agents don't hit
+the provider at the same second. Default `jitter`: `min(10m, 10% of the schedule
+interval)` (10 min for a nightly job, 6 min for an hourly one). A config with
+`jitter` ≥ the schedule interval is rejected.
+
+**Overlap.** If a run is still going when the next tick fires, that tick is not
+started. The agent records an **`overlap`** (the tick time) in local state and includes
+it in the next report (§5.3); `/healthz` turns `503` after N consecutive overlaps
+(default 3), and the server shows overlaps and alerts on the same threshold (§6.4).
+Overlaps mean the schedule is tighter than the job takes to run.
+
+**Finest supported schedule: hourly.** Sub-hourly cron expressions are accepted but
+**unsupported for full dumps**: each run collects and hashes everything, and the
+overlap and cost rules above assume runs that finish well inside an hour. For a
+recovery point of a few minutes, use the database's own continuous archiving / PITR
+tooling and ship its output with a `dir` source (§1 non-goals).
 
 Sidecar example (Forgejo-like stack; app and DB services elided):
 
@@ -542,8 +661,8 @@ services:
       TZ: Etc/UTC
       BL_CONFIG: /config/agent.yml
       PG_BACKUP_PASSWORD: ${PG_BACKUP_PASSWORD}
-      BL_RUN_KEY_ID: ${BL_RUN_KEY_ID}
-      BL_RUN_KEY: ${BL_RUN_KEY}
+      BL_DAILY_KEY_ID: ${BL_DAILY_KEY_ID}
+      BL_DAILY_KEY: ${BL_DAILY_KEY}
       BL_WEEKLY_KEY_ID: ${BL_WEEKLY_KEY_ID}
       BL_WEEKLY_KEY: ${BL_WEEKLY_KEY}
       BL_REPORT_TOKEN: ${BL_REPORT_TOKEN}
@@ -591,7 +710,14 @@ same sources):
 # agent.yml — one job per agent
 job: forgejo                      # unique job name; becomes the object key prefix
 schedule: "30 3 * * *"            # cron, in TZ; omit for one-shot only
-jitter: 10m                       # random start delay
+jitter: 10m                       # random start delay; default min(10m, 10% of interval)
+
+upload:
+  skip_unchanged: true            # default; upload nothing if content_hash matches the
+                                  # last upload and no tier is due (§4.1, §4.6)
+  max_upload_age: 24h             # default; force an upload at least this often.
+                                  # Must be >= the longest gap between ticks (raised
+                                  # automatically for schedules sparser than daily)
 
 sources:
   - name: db
@@ -619,11 +745,11 @@ encryption:
 destination:
   endpoint: https://s3.us-west-004.backblazeb2.com   # any S3-compatible endpoint
   region: us-west-004
-  tiers:
-    run:
-      bucket: backups-example-run
-      key_id_env: BL_RUN_KEY_ID   # write-only, prefix "forgejo/"
-      key_env: BL_RUN_KEY
+  tiers:                          # daily + weekly required; frequent, long optional
+    daily:
+      bucket: backups-example-daily
+      key_id_env: BL_DAILY_KEY_ID # write-only, prefix "forgejo/"
+      key_env: BL_DAILY_KEY
     weekly:
       bucket: backups-example-weekly
       key_id_env: BL_WEEKLY_KEY_ID
@@ -725,6 +851,81 @@ curl -fsS -H "X-Api-Key: $APP_API_KEY" \
   -o "$BL_OUTPUT_DIR/export.zip" http://app:8080/api/export
 ```
 
+**Hourly database + nightly full backup: two sidecars.** One agent is one job with one
+schedule (§4.9), so a tighter database schedule is a second job. `forgejo-db` dumps only
+Postgres every hour into `frequent` + `daily` + `weekly`; `forgejo` keeps the nightly
+full backup (database + data dir) into `daily` + `weekly`. Each sidecar has its own
+config, state volume, write keys and report token, and shows up as its own job on the
+server.
+
+```yaml
+# backup/agent-db.yml — hourly, database only
+job: forgejo-db
+schedule: "0 * * * *"             # hourly; jitter defaults to 6m (10% of 1h)
+upload:
+  skip_unchanged: true            # an idle database uploads about once a day
+  max_upload_age: 24h
+sources:
+  - name: db
+    type: postgres
+    host: db
+    database: forgejo
+    user: backup_ro
+    password_env: PG_BACKUP_PASSWORD
+    pg_major: 17
+    format: plain                 # byte-stable dumps of an idle DB skip (prototype check 11)
+destination:
+  endpoint: https://s3.us-west-004.backblazeb2.com
+  region: us-west-004
+  tiers:
+    frequent:
+      bucket: backups-example-frequent
+      key_id_env: BL_FREQUENT_KEY_ID   # write-only, prefix "forgejo-db/"
+      key_env: BL_FREQUENT_KEY
+    daily:
+      bucket: backups-example-daily
+      key_id_env: BL_DAILY_KEY_ID
+      key_env: BL_DAILY_KEY
+    weekly:
+      bucket: backups-example-weekly
+      key_id_env: BL_WEEKLY_KEY_ID
+      key_env: BL_WEEKLY_KEY
+# encryption / report as in the full example
+```
+
+```yaml
+# backup/agent.yml — nightly, full (as in the full example above)
+job: forgejo
+schedule: "30 3 * * *"
+recipe: forgejo-postgres
+# params: as in the Forgejo recipe example in §4.2.2
+# daily + weekly tiers only; no frequent bucket needed
+```
+
+```yaml
+# compose: two sidecars next to the forgejo service
+  backup-db:
+    image: ghcr.io/crzykidd/backup-ledger-agent:0
+    env_file: ./backup/forgejo-db.env  # keys + token printed by `keys create --job forgejo-db`
+    environment:
+      BL_CONFIG: /config/agent.yml
+    volumes:
+      - ./backup/agent-db.yml:/config/agent.yml:ro
+      - backup-db-state:/state
+  backup:
+    image: ghcr.io/crzykidd/backup-ledger-agent:0
+    env_file: ./backup/forgejo.env     # keys + token printed by `keys create --job forgejo`
+    environment:
+      BL_CONFIG: /config/agent.yml
+    volumes:
+      - ./backup/agent.yml:/config/agent.yml:ro
+      - ./data:/source/data:ro
+      - backup-state:/state
+```
+
+Job names are key prefixes with a trailing slash (`forgejo/`, `forgejo-db/`), so the
+two jobs' write keys can't touch each other's objects.
+
 ---
 
 ## 5. Report API
@@ -773,7 +974,7 @@ These paths use their own auth and must **bypass** the proxy's forward-auth (§6
   "api_revision": 1,
   "job": "forgejo",
   "run_id": "6f1c2c8e-…",
-  "status": "success",            // running | success | failed
+  "status": "uploaded",           // running | uploaded | unchanged | failed (§6.3)
   "host": "app-host-1",
   "agent_version": "0.1.0",
   "recipe": "forgejo-postgres",   // or null
@@ -782,6 +983,10 @@ These paths use their own auth and must **bypass** the proxy's forward-auth (§6
   "schedule": "30 3 * * *",
   "timezone": "Etc/UTC",
   "next_run_at": "2026-12-15T03:30:00Z",
+  "tiers": ["daily", "weekly"],   // tiers the job is configured with
+  "upload": {"skip_unchanged": true, "max_upload_age": "24h"},
+  "overlaps": [],                 // tick times skipped since the previous report (§4.9)
+  "content_hash": "sha256:9a4e…", // of collected content (§4.3); null if it failed before hashing
   "sources": [
     {"name": "db", "type": "postgres", "status": "ok", "bytes": 48211933, "files": 1},
     {"name": "data", "type": "files", "status": "ok", "bytes": 912334112, "files": 18234}
@@ -789,17 +994,40 @@ These paths use their own auth and must **bypass** the proxy's forward-auth (§6
   "bundle": {
     "bytes": 301223344,           // encrypted size as uploaded
     "uploads": [                  // one per tier this run uploaded to; empty if it failed before upload
-      {"tier": "run", "bucket": "backups-example-run",
-       "object_key": "forgejo/run/2026/12/20261214T030012Z-6f1c2c8e.tar.zst.age", "etag": "…"},
+      {"tier": "daily", "bucket": "backups-example-daily",
+       "object_key": "forgejo/daily/2026/12/20261214T030012Z-6f1c2c8e.tar.zst.age", "etag": "…"},
       {"tier": "weekly", "bucket": "backups-example-weekly",
        "object_key": "forgejo/weekly/2026/12/20261214T030012Z-6f1c2c8e.tar.zst.age", "etag": "…"}
     ]
   },
+  "unchanged_since": null,        // set only when status=unchanged, see below
   "error": null                   // short redacted string when status=failed or a source warned (§5.5)
 }
 ```
 
 Source `status` is `ok`, `warning` (an `optional: true` source failed) or `failed`.
+
+An **`unchanged`** report has `bundle: null` and points at the upload whose content it
+matches:
+
+```json
+{
+  "status": "unchanged",
+  "content_hash": "sha256:9a4e…",
+  "unchanged_since": {
+    "run_id": "6f1c2c8e-…",                    // the last successful upload
+    "uploaded_at": "2026-12-14T03:02:40Z",
+    "bytes": 301223344,                        // its encrypted size
+    "uploads": [
+      {"tier": "daily", "bucket": "backups-example-daily",
+       "object_key": "forgejo/daily/2026/12/20261214T030012Z-6f1c2c8e.tar.zst.age"}
+    ]
+  }
+}
+```
+
+(Other fields as above.) Every run that gets as far as hashing carries `content_hash`,
+so the server can tell when a job's data last changed.
 
 ### 5.4 Semantics
 
@@ -817,7 +1045,10 @@ Source `status` is `ok`, `warning` (an `optional: true` source failed) or `faile
 - **A backup never fails because the server is down.** A report failure never changes
   the run's result, and the agent runs fine with no `report:` block at all.
 - **The report is a claim.** Nothing in it is trusted as proof of a backup. The server
-  uses it to know *what to look for*; the listing decides whether it's verified.
+  uses it to know *what to look for*; the listing decides whether it's verified. An
+  `unchanged` report is a claim too: it's checked against the object it points to
+  (§6.3), and `max_upload_age` plus the `stale` state bound how long a false
+  "unchanged" can hold.
 
 ### 5.5 Error-string redaction
 
@@ -857,19 +1088,33 @@ endpoints. It's deliberately small in v1.
 
 ```yaml
 buckets:                          # list-only keys, secrets from env
-  - name: backups-example-run
+  - name: backups-example-frequent
     endpoint: https://s3.us-west-004.backblazeb2.com
     region: us-west-004
-    key_id_env: BL_LIST_RUN_KEY_ID
-    key_env: BL_LIST_RUN_KEY
+    key_id_env: BL_LIST_FREQUENT_KEY_ID
+    key_env: BL_LIST_FREQUENT_KEY
+  - name: backups-example-daily
+    endpoint: https://s3.us-west-004.backblazeb2.com
+    region: us-west-004
+    key_id_env: BL_LIST_DAILY_KEY_ID
+    key_env: BL_LIST_DAILY_KEY
   - name: backups-example-weekly
     endpoint: https://s3.us-west-004.backblazeb2.com
     region: us-west-004
     key_id_env: BL_LIST_WEEKLY_KEY_ID
     key_env: BL_LIST_WEEKLY_KEY
+defaults:
+  max_upload_age_limit: 48h       # the server uses min(reported max_upload_age, this)
+  overlap_alert_after: 3          # consecutive overlaps before an alert
+history:                          # server-side run-history retention (§6.7)
+  unchanged_days: 90              # unchanged runs
+  keep_days: 730                  # uploaded and failed runs, alert events
 jobs:                             # who may report; jobs self-register on first report
   forgejo:
     token_sha256: "3b1f…"
+  forgejo-db:
+    token_sha256: "71d2…"
+    grace: 15m                    # optional override of the default missed-run grace (§6.4)
   sonarr:
     token_sha256: "9c0a…"
     schedule_override: "0 4 * * *"   # optional, e.g. before the first report
@@ -896,13 +1141,21 @@ All read-only.
 
 | Page | Shows |
 |---|---|
-| **Jobs** (home) | One row per job: name, status badge, last success, last run (result), newest object size, next due, **verified** (✓ / ✗ / pending, with age), last error |
-| **Job detail** | Config summary from the latest report (recipe, sources, schedule, tiers), run history (paged), verification history per tier, health endpoint URL |
-| **Run detail** | Timeline, per-source status and sizes, object keys per tier, agent version, redacted error |
+| **Jobs** (home) | One row per job: name, status badge (§6.3), **last run** result (`uploaded` / `unchanged` / `failed` / `missed`) and time, **last change** (time of the last upload whose `content_hash` differed from the one before), **last upload**, newest object size, next due, **verified** (✓ / ✗ / pending, with age), last error, overlaps if any |
+| **Job detail** | Config summary from the latest report (recipe, sources, schedule, tiers, `skip_unchanged`, effective `max_upload_age`), run history (paged), verification history per tier, health endpoint URL |
+| **Run detail** | Timeline, per-source status and sizes, `content_hash`, object keys per tier (or, for `unchanged`, the upload it matches, with a link), agent version, redacted error |
+
+Run history collapses consecutive `unchanged` runs into one row ("unchanged × 23,
+01:00–23:00, verified against run 6f1c2c8e"), so an hourly job stays readable: a day
+of an idle hourly job reads as one upload row and one collapsed row.
 | **Buckets** | Endpoint, bucket, list-key id (secret never shown), last listing time/result |
 | **Alerts** | Configured channels (secrets never shown), recent alert events |
 
-### 6.3 Bucket verification
+### 6.3 Bucket verification and job status
+
+The server holds both the reports (claims) and the listing (evidence). That's what lets
+it say *why* there's no new object: looking at the bucket alone, "nothing changed" and
+"the backup didn't run" look the same.
 
 - The server holds a **list-only key per bucket** (B2: `listFiles` only, bucket
   restricted; see [providers](providers.md)), from env vars named in `server.yml`. Keys
@@ -912,35 +1165,99 @@ All read-only.
   object key, size, last-modified, and any **hide/delete markers**. It only lists
   buckets named in its config; a report naming another bucket is "not verified: no list
   key for bucket".
-- A job/tier is **verified** when all of these hold:
-  1. the object named in the newest successful report exists as the **current** (not
-     hidden) version,
-  2. its size equals the reported encrypted size,
-  3. the newest object in the tier is younger than the tier's expected interval plus
-     grace: `run` = the schedule interval + grace (§6.4); `weekly` = 8 days; `long` =
-     32 days. Every run uploads to `run`, and the week's first bundle goes to both `run`
-     and `weekly` (§4.6), so no tier has a planned gap.
+
+**Verifying an `uploaded` run.** Verified when every object it reports exists as the
+**current** (not hidden) version in its tier, with the reported encrypted size.
+
+**Verifying an `unchanged` run.** The server looks up the run named in
+`unchanged_since` (it has that run's earlier report) and checks:
+
+1. the referenced object in the finest tier (and any other object `unchanged_since`
+   lists) still exists as the **current**, not hidden, version;
+2. its size equals the size recorded when that upload was reported;
+3. the `content_hash` of the referenced run's report equals this report's
+   `content_hash`.
+
+If all hold, the run is **verified-unchanged**. If the referenced object is missing or
+hidden, or the size or hash disagrees, that's an **inconsistency** alert: the agent
+claims nothing changed since an object that isn't there (or isn't what it was). If the
+server never received the referenced run's report (e.g. the outbox gave up during a
+long outage), it checks the key and size from `unchanged_since` against the listing and
+marks the run `not verified: reference not previously reported` without a tamper alert;
+the next forced upload settles it.
+
+**Bucket-only age check, per tier.** Independently of reports, the newest object in
+each tier must be younger than that tier's **upload interval** plus grace (§6.4). The
+upload interval is not the schedule interval, because skips are expected:
+
+| Tier | Upload interval |
+|---|---|
+| finest (`frequent`, or `daily` without `frequent`) | effective `max_upload_age` + one schedule interval |
+| `daily` (when `frequent` is used) | 1 day + one schedule interval |
+| `weekly` | 7 days + one schedule interval |
+| `long` | 31 days + one schedule interval |
+
+Every upload goes to the finest tier and due tiers force an upload each period (§4.6),
+so no tier has a planned gap and one rule per tier is enough. The **effective
+`max_upload_age`** is `min(reported max_upload_age, max_upload_age_limit)` from
+`server.yml`, so an agent can't widen its own window by reporting a huge value.
+
+**Status values.** This is the one place the statuses are defined; the rest of the doc
+uses these names.
+
+| Status | Kind | Meaning | Healthy? |
+|---|---|---|---|
+| `running` | run, reported | the agent started a run (best-effort report) | — |
+| `uploaded` | run, reported | a new object; **verified** once the listing shows it | yes, once verified |
+| `unchanged` | run, reported | nothing changed and no tier due, so nothing uploaded; **verified** against the object it points to | yes, once verified |
+| `failed` | run, reported | the agent reported failure, with the redacted reason | no |
+| `overlap` | event, reported | a tick was not started because the previous run was still going (§4.9); carried in the next report | no after N in a row (default 3) |
+| `missed` | job, derived | no final report by `next_run_at + grace` (§6.4) | no |
+| `not verified` | job, derived | reported, but the listing disagrees (missing, hidden, wrong size, or the bucket-only age check fails) | no |
+| `stale` | job, derived | reports keep arriving (typically `unchanged`), but the newest verified upload is older than the effective `max_upload_age` + one schedule interval + grace | no |
+
+`stale` is what catches an agent that keeps saying "unchanged" but never uploads: the
+claims are well-formed, the referenced object may even be fine, but the forced upload
+didn't happen. `missed` is the silent agent; `not verified` is the agent whose claim
+the listing contradicts. A job's badge shows the worst current state; precedence:
+inconsistency/tamper > `not verified` > `stale` > `missed` > `failed` > overlaps > ok.
+
 - **Tamper signals** raise an alert even when the newest object is fine: a new
   hide/delete marker under the job's prefix (a write-only key on B2 can hide files by
-  name — it can't delete locked versions, but hiding is a red flag), an object the agent
+  name — it can't delete locked versions, but hiding is a red flag), an `unchanged`
+  run pointing at a missing or hidden object (inconsistency, above), an object the agent
   never reported, or an object far larger than the job's recent sizes.
 - What verification does **not** prove: that the ciphertext decrypts or that the dump is
   restorable. That's the restore test (§7.3).
 
-### 6.4 Missed-run detection
+### 6.4 Missed-run detection, grace and overlaps
 
 - Expected schedule comes from the agent's reports (`schedule`, `timezone`,
   `next_run_at`); `schedule_override` in `server.yml` replaces it per job (useful before
   the first report).
-- A run is **missed** when `now > next_run_at + grace` (default grace: 1 h + the
-  agent's jitter) with no new report, **or** when verification shows no new object for
-  longer than the tier allows. Either alone raises the alert: a silent agent and an
-  agent that reports success without uploading are both caught.
+- **Grace** scales with the interval: default `max(5m, 25% of the schedule interval)`
+  plus the agent's jitter, capped at 1 h in total (hourly job: 15 min + 6 min = 21 min;
+  nightly job: 1 h). An admin can override it per job (`grace:` in `server.yml`).
+- A job is **`missed`** when `now > next_run_at + grace` with no new final report.
+  Separately, the bucket-only age check (§6.3) flags a tier with no new object for
+  longer than it allows: `not verified` if the reports say `uploaded`, `stale` if they
+  say `unchanged`. Either alone raises an alert: a silent agent and an agent that
+  reports success (or "unchanged") without uploading are both caught. An `unchanged`
+  report counts as a report: it resets the missed timer (and is then verified on its
+  own terms).
+- **Overlaps.** Ticks the agent skipped because a run was still going arrive in the
+  next report's `overlaps` list. They're shown on the job and don't count as `missed`;
+  after `overlap_alert_after` (default 3) consecutive overlaps the server alerts. If a
+  long run's `running` report was lost, the server may flag `missed` before the final
+  report arrives; the final report then clears it.
 
 ### 6.5 Health endpoints
 
 - `GET /health/jobs/{job}` → `200 ok` or `503 <reason>` (`missed run (due 03:30)`,
-  `last run failed: …`, `not verified: newest object 3d old`, `tamper: hide marker`).
+  `last run failed: …`, `not verified: newest object 3d old`, `stale: last upload 49h
+  ago, 48 unchanged reports since`, `inconsistent: unchanged since a hidden object`,
+  `tamper: hide marker`, `3 overlaps in a row`). `uploaded` and `unchanged` runs that
+  are verified are healthy.
 - `GET /health` → `200` if every enabled job is healthy, else `503` listing the failing
   jobs.
 - Plain-text body, short, built for monitors that match on status or body text.
@@ -954,8 +1271,10 @@ All read-only.
 - Channels (from `server.yml`): generic **webhook** (JSON POST, optional HMAC signature
   header) and **ntfy** (topic URL + optional token). One alert on state change (ok →
   failing), one reminder per `realert_interval` (default 24 h), one recovery message.
-- Events: run failed, run missed, not verified, tamper signal, agent revision outside
-  range, verification itself failing (bad list key, provider error).
+- Events: run `failed`, run `missed`, `not verified`, `stale`, inconsistency (an
+  `unchanged` run pointing at a missing, hidden or different object), tamper signal,
+  consecutive overlaps, agent revision outside range, verification itself failing (bad
+  list key, provider error). `unchanged` on its own never alerts.
 
 ### 6.7 SQLite schema sketch
 
@@ -964,18 +1283,34 @@ and alert secrets live in `server.yml` and env).
 
 ```
 jobs(id, slug UNIQUE, enabled, schedule, timezone, grace_s, recipe,
-     first_seen_at, last_report_at)
-job_tiers(id, job_id, tier, bucket, expected_interval_s)
+     skip_unchanged, max_upload_age_s, first_seen_at, last_report_at,
+     last_upload_run_pk, last_change_run_pk, consecutive_overlaps, status)
+job_tiers(id, job_id, tier, bucket, expected_interval_s, is_finest)
 runs(id, job_id, run_id UNIQUE(job_id, run_id), status, host, agent_version,
-     api_revision, started_at, ended_at, next_run_at, bytes, error, received_at)
-run_uploads(id, run_pk, tier, bucket, object_key, etag)
-run_sources(id, run_pk, name, type, status, bytes, files)
+     api_revision, started_at, ended_at, next_run_at, bytes, content_hash,
+     unchanged_since_run_pk, unchanged_since_run_id, verify_status, verify_detail,
+     error, received_at)
+run_uploads(id, run_pk, tier, bucket, object_key, etag, bytes)
+run_sources(id, run_pk, name, type, status, bytes, files)   -- uploaded/failed runs only
+run_overlaps(id, job_id, tick_at, reported_in_run_pk)
 verifications(id, job_id, tier, checked_at, newest_key, newest_bytes, newest_at,
               matched_run_pk, hide_markers, unknown_objects, status, detail)
 bucket_checks(id, bucket, checked_at, status, detail)
 alert_events(id, job_id, kind, state, sent_at, channel, detail)
 restore_tests(id, job_id, tested_at, result, note)          -- 0.3
 ```
+
+- `unchanged_since_run_pk` points at the run whose objects an `unchanged` run was
+  verified against; `unchanged_since_run_id` keeps the agent's run id when that run was
+  never reported. `last_change_run_pk` is the newest `uploaded` run whose `content_hash`
+  differs from the previous upload's; it drives "last change" in the UI.
+- **Row growth.** An hourly job writes about 8,760 runs a year. `unchanged` runs store
+  no `run_sources` rows. **Run-history retention** (`history:` in `server.yml`):
+  `unchanged` runs are kept `unchanged_days` (default 90), `uploaded` and `failed` runs
+  and alert events `keep_days` (default 730), and a run referenced by a kept
+  `unchanged` run is kept as long as that run is. A nightly pruning pass deletes older
+  rows; it touches only the server's own database, never storage. With the defaults an
+  idle hourly job holds about 2,200 `unchanged` rows plus its uploads.
 
 Migrations via Alembic from the first server release (the code-checkin standard's
 migration check applies).
@@ -1049,12 +1384,18 @@ Quarterly per job, and after any agent major upgrade:
 
 ### 7.4 Key-provisioning helper
 
-One sidecar per service means one write key per job per tier, plus a report token. The
-operator CLI does this in one step:
+One sidecar per job means one write key per job per tier the job uses, plus a report
+token. The operator CLI does this in one step:
 
 ```
-backup-ledger keys create --job sonarr --tiers run,weekly
+backup-ledger keys create --job sonarr                                   # daily,weekly (default)
+backup-ledger keys create --job forgejo-db --tiers frequent,daily,weekly # hourly job
+backup-ledger keys create --job documents --tiers daily,weekly,long
 ```
+
+`--tiers` defaults to `daily,weekly` (the required tiers); `frequent` and `long` are
+added only when the job uses them, and the helper refuses a set without `daily` and
+`weekly`.
 
 - Runs **only on the operator's workstation** (a `pipx` install of the package, or a
   throwaway `docker run --rm` of the agent image on the workstation). It is never
@@ -1066,9 +1407,11 @@ backup-ledger keys create --job sonarr --tiers run,weekly
   refuses to create anything broader, and never creates list, read, delete or
   `writeFileRetentions` capabilities for an agent.
 - Mints the report token (§5.2).
-- Prints an `.env` block for the sidecar (`BL_RUN_KEY_ID`, `BL_RUN_KEY`,
-  `BL_WEEKLY_KEY_ID`, `BL_WEEKLY_KEY`, `BL_REPORT_TOKEN`) and the one-line `server.yml`
-  entry with the token hash. It stores nothing itself.
+- Prints an `.env` block for the sidecar with one key pair per requested tier
+  (`BL_FREQUENT_KEY_ID`/`BL_FREQUENT_KEY`, `BL_DAILY_KEY_ID`/`BL_DAILY_KEY`,
+  `BL_WEEKLY_KEY_ID`/`BL_WEEKLY_KEY`, `BL_LONG_KEY_ID`/`BL_LONG_KEY`) and
+  `BL_REPORT_TOKEN`, plus the one-line `server.yml` entry with the token hash. It stores
+  nothing itself.
 - `backup-ledger keys revoke --job <job>` deletes that job's write keys (break-glass,
   [threat model](threat-model.md)).
 - **B2 first** (0.3). Other providers follow the manual recipes in
@@ -1079,26 +1422,31 @@ backup-ledger keys create --job sonarr --tiers run,weekly
 ## 8. Retention
 
 All pruning is provider lifecycle, bounded below by object lock. On B2 and S3, default
-retention is set **per bucket**, so each tier is a bucket.
+retention is set **per bucket**, so each tier is a bucket (§4.6).
 
-### Worked example: 30 days of runs, 180 days of weeklies (B2)
+### Worked example: the tier ladder (B2)
 
 | Bucket | Object Lock default | Lifecycle rule | Result |
 |---|---|---|---|
-| `backups-example-run` | 30 days, governance | prefix `""`: hide after 30 days, delete 1 day after hiding; cancel unfinished large files after 1 day | every run kept ≥ 30 days, gone around day 31–32 |
+| `backups-example-frequent` (optional) | 3 days, governance | prefix `""`: hide after 3 days, delete 1 day after hiding; cancel unfinished large files after 1 day | every upload of a sub-daily job kept ≥ 3 days |
+| `backups-example-daily` | 30 days, governance | prefix `""`: hide after 30 days, delete 1 day after hiding; cancel unfinished large files after 1 day | one object per day (every upload for jobs without `frequent`) kept ≥ 30 days |
 | `backups-example-weekly` | 180 days, compliance | prefix `""`: hide after 180 days, delete 1 day after hiding; cancel unfinished large files after 1 day | ~26 weeklies at any time |
 
+- A job with only nightly runs uses `daily` + `weekly` and needs no `frequent` bucket.
+- `max_upload_age` (default 24 h) must stay well below the finest tier's lock and
+  lifecycle age (3 days here), so the object an `unchanged` run points to still exists
+  when the server verifies it (§6.3).
 - Lifecycle rules don't delete a locked version, so lock ≥ lifecycle age guarantees the
   floor even if a rule is misconfigured. (Whether B2 lifecycle **hides** a still-locked
   file early and then waits, or waits to hide, is **Unverified** — either way the version
-  survives until the lock ends; prototype item.)
+  survives until the lock ends; prototype check 2.)
 - Per-job retention in a shared bucket uses **per-prefix lifecycle rules**
   (`<job>/` prefix; on B2 overlapping rules take the smallest value per field, so don't
   combine a short bucket-wide rule with a longer job rule).
-- **Lock mode:** governance on the run bucket (a break-glass key with
-  `bypassGovernance` can clean up a garbage flood from a compromised host), compliance on
-  weekly/long (nothing can shorten it, including a compromised provider account).
-  **Proposed — to confirm.**
+- **Lock mode:** governance on the `frequent` and `daily` buckets (a break-glass key
+  with `bypassGovernance` can clean up a garbage flood from a compromised host),
+  compliance on `weekly`/`long` (nothing can shorten it, including a compromised
+  provider account). **Proposed — to confirm.**
 
 ### A longer class (e.g. documents, 7 years)
 
@@ -1109,31 +1457,48 @@ retention is set **per bucket**, so each tier is a bucket.
 
 ### Cost sanity (B2 list price, verify at signup)
 
-A 300 MB job, uploading every night: 30 runs + 26 weeklies ≈ 17 GB → well under a dollar
-a month. That's why every run uploads (no skip-if-unchanged): the saving would be cents.
-B2 has no minimum storage duration (unlike providers that bill 90 days for every
-object).
+A 300 MB job, nightly: 30 dailies + 26 weeklies ≈ 17 GB → well under a dollar a month.
+
+The same 300 MB job **hourly** (storage at steady state; lifecycle's extra day before
+deletion ignored):
+
+| Setup | Objects kept | Stored |
+|---|---|---|
+| Earlier design: every run uploads, one 30-day bucket (+ weekly) | 720 + 26 | ≈ 224 GB (216 GB of it in the 30-day bucket) |
+| Ladder, **no** skip-unchanged: `frequent` 3 d + `daily` 30 d + `weekly` 180 d | 72 + 30 + 26 | ≈ 38 GB |
+| Ladder + skip-unchanged, data changes in ~6 hours a day | ~21 + 30 + 26 | ≈ 23 GB |
+| Ladder + skip-unchanged, idle data (only the daily forced upload) | 3 + 30 + 26 | ≈ 18 GB |
+
+The ladder does most of the work: frequent copies live 3 days instead of 30. Skip-
+unchanged then makes an idle hourly job cost about the same as a nightly one, and keeps
+the run history quiet. B2 has no minimum storage duration (unlike providers that bill
+90 days for every object), so the short `frequent` lock costs what it says. At B2's
+list price per TB-month all of these are a few dollars a month at most; verify current
+prices at signup.
 
 ---
 
 ## 9. Open decisions
 
-Each is a proposed default for the maintainer to confirm or change.
+Each is a proposed default for the maintainer to confirm or change, unless it's marked
+**confirmed**.
 
 | # | Decision | Proposed default | Why |
 |---|---|---|---|
 | 1 | YAML config + env secrets vs env-only | **YAML in git + secrets only via env** (`*_env` references); every field also has a `BL_…` env override | Source lists and excludes are structured and belong in review; secrets stay out of git. **Proposed — maintainer to confirm** |
-| 2 | One bucket per job vs one bucket with prefix-restricted keys | **One bucket per tier** (run / weekly / long), **shared by all jobs**, with **per-job prefix-restricted write keys** (one per tier the job uses) and one list key per bucket for the server | Default lock is bucket-wide, so tiers must be buckets anyway. B2 prefix restriction limits `writeFiles` (and therefore hide) to the job's prefix, so one compromised host can't touch another job. Per-job buckets would multiply buckets and server keys for no extra isolation. **Proposed — maintainer to confirm** |
-| 3 | Retention numbers per class | **Service state:** run 30 d (governance) + weekly 180 d (compliance). **Documents / long-horizon data:** add `long` monthly, 7 y (compliance). **Config-only jobs** (tiny): same as service state | Covers "noticed a problem a few weeks late" and half a year of history at negligible cost. **Proposed — maintainer to confirm** |
+| 2 | One bucket per job vs one bucket with prefix-restricted keys | **One bucket per tier** (frequent / daily / weekly / long), **shared by all jobs**, with **per-job prefix-restricted write keys** (one per tier the job uses) and one list key per bucket for the server | Default lock is bucket-wide, so tiers must be buckets anyway. B2 prefix restriction limits `writeFiles` (and therefore hide) to the job's prefix, so one compromised host can't touch another job. Per-job buckets would multiply buckets and server keys for no extra isolation. **Proposed — maintainer to confirm** |
+| 3 | Retention numbers per class | **Service state:** `daily` 30 d (governance) + `weekly` 180 d (compliance). **Sub-daily jobs** (e.g. an hourly database job): add `frequent` 3 d (governance). **Documents / long-horizon data:** add `long` monthly, 7 y (compliance). **Config-only jobs** (tiny): same as service state | Covers "noticed a problem a few weeks late" and half a year of history at negligible cost; `frequent` keeps hourly copies only as long as they're useful (§8). **Proposed — maintainer to confirm** |
 | 4 | Local copy beyond the last N | **v0.1: last 3 encrypted bundles in the agent's state volume only.** Later (0.3): optional second destination `local_dir` (e.g. a NAS mount) with its own keep-N, still encrypted | The NAS copy is useful but is just another write target; keep 0.1 minimal. **Proposed — maintainer to confirm** |
-| 5 | Agent schedule default | **No default — `schedule` is required for the scheduler; one-shot needs none.** Examples use a nightly time with `jitter: 10m` | A silent default would collide with hypervisor backup windows; forcing a choice is safer. **Proposed — maintainer to confirm** |
+| 5 | Agent schedule default | **No default — `schedule` is required for the scheduler; one-shot needs none.** Examples use a nightly time (or hourly for the database-only job) and the default jitter | A silent default would collide with hypervisor backup windows; forcing a choice is safer. **Proposed — maintainer to confirm** |
 | 6 | Server auth in v1 | **No in-app auth in v1.** Read-only UI behind the reverse proxy's forward-auth or on the LAN; agent/monitor paths use their own tokens and bypass forward-auth; admin actions in `server.yml` + CLI. Later: local accounts, then OIDC | Removes users, sessions, password hashing, CSRF and roles from 0.2. Most homelabs already run forward-auth; a read-only UI has little to protect beyond metadata. **Proposed — to confirm** |
 | 7 | Error-string redaction (replaces log tails) | **No `log_tail` in reports.** A short `error` string (≤ 2 KiB), redacted on the agent per §5.5 (literal secret values; URL userinfo, bearer/Authorization, age secret keys, PEM, `KEY=`-style pairs; no file names), re-applied on the server; same rules for `command` stderr | Less data leaving the host, less to redact, smaller server. The agent's own logs stay local. **Proposed — to confirm** |
 | 8 | Extension mechanism | **Source primitives (code, entry-point registry) + recipes (YAML presets in `recipes/`) + the `command` source** | New apps need a recipe, not code; primitives stay few and reviewable; third parties can add primitives without forking. **Proposed — to confirm** |
 | 9 | `command` source contract | Per §4.2.3: scrubbed env (`BL_OUTPUT_DIR`, `BL_JOB`, `BL_RUN_ID` + listed `env:` only), success = exit 0 + non-empty output, process-group kill on timeout, non-root, non-dumpable agent, fixed toolbox, extend with `FROM backup-ledger-agent` | Covers the long tail without giving scripts the agent's credentials. **Proposed — to confirm** |
-| 10 | Skip-unchanged | **Removed.** Every scheduled run uploads | Storage cost is cents (§8); removing it drops the content hash, `max_skip_age`, the `skipped` status, the determinism caveat and a verification special case. **Proposed — to confirm** |
+| 10 | Skip-unchanged | **Reinstated** (reverses the earlier "removed"). `upload.skip_unchanged: true` by default: a run whose `content_hash` matches the last successful upload, with no tier due, uploads nothing and reports `unchanged`; `upload.max_upload_age` (default 24 h) forces an upload anyway. The skip is decided from local state only. The server verifies `unchanged` runs against the object they point to and flags `stale` when uploads stop (§6.3) | Sub-daily schedules make "every run uploads" costly and noisy; the server turns "no new object" into an explained, verified state instead of a gap. A false "changed" costs one upload; a false "unchanged" is bounded by `max_upload_age` and `stale`. **Proposed — to confirm** |
 | 11 | Report-token issuance | **Minted operator-side** (`backup-ledger token new`, later `keys create`); the server config holds only `job → token_sha256`; jobs self-register on first valid report | The server never sees a plaintext token, needs no admin UI to issue one, and the token stays bound to one job. **Proposed — to confirm** |
-| 12 | Run-tier gap handling | **The week's first bundle is uploaded to both `run` and `weekly`** (same ciphertext, two `PutObject`s) | The run tier never has a planned gap, so verification is one rule per tier; costs one extra short-lived copy per week. **Proposed — to confirm** |
+| 12 | Tier ladder (was: run-tier gap handling) | **`frequent` (optional) / `daily` / `weekly` / `long` (optional)**, one bucket each (§4.6). Every upload goes to the finest tier; a periodic tier with no upload in its current day / ISO week / month is **due** and forces an upload, and the same ciphertext goes to the finest tier and every due tier. Generalises the earlier "week's first bundle goes to both `run` and `weekly`" rule; `run` is renamed `daily` | Frequent schedules don't multiply long-locked storage; every tier still gets an object every period, so verification stays one rule per tier. A nightly-only job needs just `daily` + `weekly`. **Proposed — to confirm** |
+| 13 | One job per agent vs several jobs in one agent config | **One sidecar = one job = one schedule** for 0.1. To back up a database hourly and a file tree nightly, run two sidecars (§4.10 example). No per-source schedules. Several jobs (or schedules) per agent is deferred to "Later" (§10) | Keeps config, local state, `/healthz`, report token and write keys one-to-one with a job; a second sidecar costs little. **Confirmed by the maintainer (2026-12-13)** |
+| 14 | Interval-scaled scheduling | **`jitter`** default `min(10m, 10% of interval)`, rejected if ≥ interval; **grace** default `max(5m, 25% of interval)` + jitter, capped at 1 h, overridable per job in `server.yml`; a tick that fires while a run is still going is skipped and reported as an **`overlap`**, alert after 3 in a row; **hourly** is the finest supported schedule (§4.9) | Fixed 10 min jitter and 1 h grace don't fit an hourly job; overlaps must be visible rather than silently queued; sub-hourly full dumps belong to PITR tooling. **Proposed — to confirm** |
 
 ---
 
@@ -1182,12 +1547,23 @@ with the exact key capabilities the design uses. Record results in
    script (process group).
 10. **PVE notification webhook** (for "later"): the webhook target (added around PVE
     8.3) can POST a vzdump job result to an arbitrary URL with a secret in a header.
+11. **`pg_dump` determinism.** Two `plain` `pg_dump`s of an idle database, a few
+    minutes apart, hash the same (same `content_hash`). If they don't, find out what
+    varies and whether a `pg_dump` flag fixes it; if nothing does, skip-unchanged
+    simply never skips for that job (a false "changed" only costs an upload).
+12. **SQLite determinism.** Two SQLite backup-API copies of an idle database hash the
+    same (WAL checkpoint state, page reuse and the file change counter may differ).
+13. **`dir` re-export stability.** For a `dir` source over an app's own export folder
+    (Home Assistant backups, *arr scheduled backups): does an unchanged app re-export
+    identical bytes, or does every export differ (timestamps, archive metadata)? This
+    decides whether skip-unchanged ever skips for those jobs; with `select: newest` an
+    app that hasn't written a new export does hash the same.
 
 ### Phases (each becomes a build handoff prompt; not written yet)
 
 | Version | Scope | First user |
 |---|---|---|
-| **0.1** | Agent: `postgres`, `sqlite`, `files`, `dir`, `command` sources; source registry (entry points); recipe loading and the 0.1 recipes (`forgejo-postgres`, `gitea-postgres`, `home-assistant`, `sonarr`, `radarr`); manifest; `age`; S3 `PutObject` (B2 reference); run/weekly tiers; local keep-N; `/healthz` + `/status`; built-in scheduler + `run --once`; report outbox (sends if `report.url` is set, server not required). CI per the code-checkin standard for the agent image, including recipe validation. | A Forgejo stack (Postgres + data dir), then *arr and Home Assistant sidecars |
-| **0.2** | Server: report API, self-registering jobs (`server.yml` token hashes), bucket verification with list-only keys, missed-run detection, read-only jobs/job/run pages, `backup-ledger token new`, per-job + overall health endpoints, webhook + ntfy alerts. Server image + Alembic. | Same jobs, now reporting |
-| **0.3** | `http` and `mysql` sources; `restore` command (+ `--local`); the key helper (`backup-ledger keys create`, B2); the `long` tier; optional `local_dir` second destination; restore-test tracking | Nextcloud/Gitea on MySQL, document stacks |
-| **Later** | Local accounts, then OIDC; PVE/PBS notification webhooks so guest backups show in the same table; more provider recipes tested (S3, R2, MinIO) and in the key helper; server-side size-anomaly checks | — |
+| **0.1** | Agent: `postgres`, `sqlite`, `files`, `dir`, `command` sources; source registry (entry points); recipe loading and the 0.1 recipes (`forgejo-postgres`, `gitea-postgres`, `home-assistant`, `sonarr`, `radarr`); manifest + `content_hash`; **skip-unchanged** with `max_upload_age`; the **tier ladder** (`frequent` / `daily` / `weekly` / `long`) with due tiers; `age`; S3 `PutObject` (B2 reference); local keep-N; `/healthz` + `/status`; built-in scheduler (interval-scaled jitter, overlap recording) + `run --once`; report outbox (sends if `report.url` is set, server not required). CI per the code-checkin standard for the agent image, including recipe validation. | A Forgejo stack (Postgres + data dir, plus an hourly `forgejo-db` job), then *arr and Home Assistant sidecars |
+| **0.2** | Server: report API, self-registering jobs (`server.yml` token hashes), bucket verification with list-only keys, **accounting for `unchanged` runs** (verified-unchanged, inconsistency alert, `stale`, per-tier upload-interval checks), missed-run detection with interval-scaled grace and overlap alerts, read-only jobs/job/run pages (last change / last upload, collapsed `unchanged` history), run-history retention, `backup-ledger token new`, per-job + overall health endpoints, webhook + ntfy alerts. Server image + Alembic. | Same jobs, now reporting |
+| **0.3** | `http` and `mysql` sources; `restore` command (+ `--local`); the key helper (`backup-ledger keys create`, B2); optional `local_dir` second destination; restore-test tracking | Nextcloud/Gitea on MySQL, document stacks |
+| **Later** | Several jobs (or schedules) in one agent config (decision 13); local accounts, then OIDC; PVE/PBS notification webhooks so guest backups show in the same table; more provider recipes tested (S3, R2, MinIO) and in the key helper; server-side size-anomaly checks | — |

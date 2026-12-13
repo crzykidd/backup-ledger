@@ -15,7 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Design: extensible agent (source primitives, recipes, `command` source), skip-unchanged
-  removed (every run uploads; the week's first bundle goes to both the run and weekly
-  buckets), server slimmed (no `log_tail`, accounts deferred behind forward-auth,
-  self-registering jobs, operator-minted report tokens), key-provisioning helper planned.
+- Design: extensible agent (source primitives, recipes, `command` source), server
+  slimmed (no `log_tail`, accounts deferred behind forward-auth, self-registering jobs,
+  operator-minted report tokens), key-provisioning helper planned.
+- Design: skip-unchanged reinstated with server-side verification of unchanged runs and a
+  `stale` state; tier ladder (`frequent`/`daily`/`weekly`/`long`, `run` renamed `daily`)
+  for sub-daily schedules; interval-scaled jitter and grace, overlap reporting, hourly as
+  the finest supported schedule; one sidecar = one job = one schedule.
