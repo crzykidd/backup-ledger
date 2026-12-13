@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Local config / secrets
+.env
+.env.*
+!.env.example
+*.age-identity
+*.agekey
+.claude/settings.local.json
+
+# Local test data
+/state/
+/staging/
