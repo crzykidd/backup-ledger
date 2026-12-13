@@ -1,12 +1,15 @@
 # backup-ledger
 
-![version](https://img.shields.io/badge/version-0.0.0-blue) ![status](https://img.shields.io/badge/status-planning-lightgrey) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-0.0.0-blue) ![status](https://img.shields.io/badge/status-pre--alpha-orange) ![license](https://img.shields.io/badge/license-MIT-green)
 
 Off-site backups for self-hosted services that **stay safe when the backed-up host is
 compromised**, plus a small server that tells you whether they actually happened.
 
-> **Status: pre-alpha.** The agent is built and tested end to end; the server is in
-> progress. Nothing here has been tried against a real provider yet.
+> **Status: pre-alpha, heading for 0.1.** The agent and the server are built and tested
+> end to end in Docker (Postgres, MinIO, real images). They haven't run against a real
+> provider yet; the provider checks still marked *unverified* in the design are tracked
+> as pending, and `keycheck` output from real deployments counts as evidence. Images are
+> published as `:dev` until `v0.1.0` is released.
 
 ## The security model in one screen
 
@@ -49,9 +52,10 @@ One repo, one Python package, **two images** on the same version:
   passwords, rate-limited login and strict sessions. An admin creates each job in the UI
   (or `backup-ledger-server token new --job <job>`), which mints its report token, shown
   once; only the hash is stored.
-- **operator CLI** — `backup-ledger keys create --job <job>` runs on your workstation
-  with the admin key, creates the job's write-only keys and prints the sidecar's `.env`
-  block. The admin key never goes near the agent or server.
+- **operator CLI** (planned, 0.3) — `backup-ledger keys create --job <job>` will run on
+  your workstation with the admin key, create the job's write-only keys and print the
+  sidecar's `.env` block. Until then, create the keys by hand per
+  [providers](docs/providers.md). The admin key never goes near the agent or server.
 
 Destinations: any S3-compatible store. Backblaze B2 is the reference; AWS S3, Cloudflare
 R2 and MinIO have recipes with their caveats.
@@ -64,6 +68,56 @@ R2 and MinIO have recipes with their caveats.
 - [Providers](docs/providers.md) — bucket, lock, lifecycle and key recipes per provider.
 - [Decisions](docs/decisions.md) — why it's built this way, and what was rejected.
 - [Standards](standards.md) — the engineering standards this repo follows.
+
+## Install
+
+Both components ship as container images on GHCR, built for `linux/amd64`:
+
+```sh
+docker pull ghcr.io/crzykidd/backup-ledger-agent:dev
+docker pull ghcr.io/crzykidd/backup-ledger-server:dev
+```
+
+| Tag | Meaning |
+|---|---|
+| `dev` | latest build of the `dev` branch (use this until `v0.1.0`) |
+| `latest` | latest build of `main` |
+| `0`, `0.1.0`, … | releases (bare major follows the newest release in that major) |
+| `sha-<short>` | one specific commit |
+
+The examples read the tag from `BL_TAG` (default `dev`), so switching to a release later
+is a one-line `.env` change.
+
+What you need:
+
+- **Storage:** an S3-compatible provider with **object lock** and **lifecycle rules**
+  (Backblaze B2 is the reference). One bucket per tier (`daily` and `weekly` required,
+  `frequent` and `long` optional), each with default object lock, plus per job a
+  **write-only** key per tier for the agent and per bucket a **list-only** key for the
+  server. See [providers](docs/providers.md).
+- **An `age` keypair** made on your workstation (`age-keygen -o identity.txt`). Only the
+  public `age1…` key goes into agent configs; keep the identity file offline, it's the
+  only way to decrypt.
+- **The server** (optional) behind a reverse proxy that terminates TLS.
+
+The agent image bundles everything it calls (`age`, `zstd`, `pg_dump` 15/16/17, the
+MariaDB client, `sqlite3`, `curl`, `jq`) and runs as uid 10001 with no Docker socket.
+
+Without Docker, for development or a workstation restore:
+`pip install 'backup-ledger[server] @ git+https://github.com/crzykidd/backup-ledger@dev'`
+(Python 3.12+; the agent also needs `age` and `zstd` on `PATH`).
+
+## Examples
+
+| Example | What it shows |
+|---|---|
+| [`examples/forgejo-postgres`](examples/forgejo-postgres) | Forgejo on Postgres with two sidecars: an hourly database-only job (`frequent`/`daily`/`weekly`) and a nightly full job using the `forgejo-postgres` recipe |
+| [`examples/forgejo-mysql`](examples/forgejo-mysql) | the same on MySQL/MariaDB with the `forgejo-mysql` recipe |
+| [`examples/command`](examples/command) | the `command` source: your own script writes into `BL_OUTPUT_DIR` |
+| [`examples/server`](examples/server) | the central server with `server.yml` |
+
+Each has a `.env.example`; copy it to `.env` and fill in real values. All of them are
+validated in CI (`docker compose config` and `config validate` on every `agent.yml`).
 
 ## Quick start (agent)
 
@@ -94,9 +148,13 @@ set to its public URL and `BL_TRUSTED_PROXIES` to the proxy's address.
    `BL_ADMIN_PASSWORD_FILE` to create it on start.)
 2. **Jobs → New job** with the agent's `job` name. Copy the `BL_REPORT_TOKEN=…` line
    (shown once) into the sidecar's env and set its `report.url`.
-3. The job shows *awaiting first report* until the agent reports.
-
-The status pages, bucket verification and alerts are still being built (0.2).
+3. The job shows *awaiting first report* until the agent reports, then the server
+   verifies it against the bucket listing (every hour and shortly after each report).
+4. Point your monitor at `/health` (all jobs) or `/health/jobs/<job>`: `200 ok`, or
+   `503` with a one-line reason. Set `BL_HEALTH_TOKEN` if the server is reachable beyond
+   your LAN.
+5. Add ntfy or webhook channels under `alerts:` in `server.yml` and press **Alerts →
+   Send test alert**.
 
 ## Development
 
@@ -111,8 +169,9 @@ backup-ledger-agent config show --config examples/forgejo-postgres/backup/agent.
 The agent image builds with `docker build -f docker/agent.Dockerfile .`; `docker/smoke-test.sh
 <image>` checks it. The server image builds with `docker build -f docker/server.Dockerfile .`;
 `docker/server-smoke-test.sh <image>` checks it. `backup-ledger-server db upgrade` and
-`db check` run the migrations and the model-drift check against `BL_DATA_DIR`. `pytest -m integration tests/e2e` runs the Docker end-to-end test (Postgres, MinIO and
-the real image).
+`db check` run the migrations and the model-drift check against `BL_DATA_DIR`. `pytest -m integration tests/e2e` runs the Docker end-to-end tests (agent: Postgres,
+MinIO and the real image, including a restore; server: setup, token, report, verification
+and tamper detection).
 
 ## What's New
 

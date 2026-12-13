@@ -1,0 +1,37 @@
+# backup-ledger server (design §6.9): one container, one /data volume, server.yml
+# mounted read-only, behind a reverse proxy that terminates TLS.
+# Validate with: docker compose --env-file .env.example config --quiet
+#
+# First run: with no user in the database, the server writes a one-time setup token to
+# /data/setup-token (mode 600) and logs where to find it. Read it with
+#   docker compose exec server cat /data/setup-token
+# then open https://backups.example.com/setup. Or set BL_ADMIN_USER and
+# BL_ADMIN_PASSWORD_FILE (a mounted secret file) to create the first admin on start.
+services:
+  server:
+    image: ghcr.io/crzykidd/backup-ledger-server:${BL_TAG:-dev}
+    restart: unless-stopped
+    environment:
+      TZ: Etc/UTC
+      BL_BASE_URL: https://backups.example.com
+      # Only these peers may set X-Forwarded-For / X-Forwarded-Proto (your proxy).
+      BL_TRUSTED_PROXIES: 172.16.0.0/12
+      BL_SERVER_CONFIG: /config/server.yml
+      # List-only keys, one per bucket (names referenced from server.yml).
+      BL_LIST_DAILY_KEY_ID: ${BL_LIST_DAILY_KEY_ID}
+      BL_LIST_DAILY_KEY: ${BL_LIST_DAILY_KEY}
+      BL_LIST_WEEKLY_KEY_ID: ${BL_LIST_WEEKLY_KEY_ID}
+      BL_LIST_WEEKLY_KEY: ${BL_LIST_WEEKLY_KEY}
+      BL_NTFY_TOKEN: ${BL_NTFY_TOKEN}
+      BL_WEBHOOK_SECRET: ${BL_WEBHOOK_SECRET}
+      # Optional: require ?token= or a bearer header on /health*.
+      BL_HEALTH_TOKEN: ${BL_HEALTH_TOKEN}
+    volumes:
+      - ./server.yml:/config/server.yml:ro
+      - server-data:/data
+    ports:
+      # Publish only to the proxy; TLS is the proxy's job.
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  server-data:

@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Jobs{% endblock %}
+{% block content %}
+<h1>Jobs</h1>
+{% if current_user.is_admin %}
+<p><a class="button" href="{{ url_for('ui.job_new') }}">New job</a></p>
+{% endif %}
+{% if items %}
+<table>
+  <thead>
+    <tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Last run</th>
+      <th scope="col">Last change</th><th scope="col">Last upload</th><th scope="col">Verified</th>
+      <th scope="col">Next due</th><th scope="col">Size</th>{% if current_user.is_admin %}<th scope="col">Actions</th>{% endif %}</tr>
+  </thead>
+  <tbody>
+  {% for item in items %}
+    {% set job = item.job %}
+    <tr>
+      <td><a href="{{ url_for('ui.job_detail', slug=job.slug) }}">{{ job.slug }}</a>{% if not job.enabled %} <span class="tag">disabled</span>{% endif %}</td>
+      <td>{% if not job.enabled %}<span class="badge muted">disabled</span>
+        {% else %}<span class="badge {{ item.css }}">{{ item.state }}</span>
+        <div class="reason">{{ item.reason }}</div>{% endif %}</td>
+      <td>{{ item.last_result }}{% if item.last %}<div class="reason">{{ item.last.received_at|ago }}</div>{% endif %}</td>
+      <td>{{ item.change.started_at|dt if item.change else '-' }}</td>
+      <td>{{ item.upload.started_at|dt if item.upload else '-' }}</td>
+      <td><span class="{{ item.verified_css }}">{{ item.verified }}</span></td>
+      <td>{{ item.next_due|dt if item.next_due else '-' }}</td>
+      <td>{{ item.size|size }}</td>
+      {% if current_user.is_admin %}
+      <td class="actions">
+        <form class="inline" method="post" action="{{ url_for('ui.job_rotate', slug=job.slug) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit">Rotate token</button>
+        </form>
+        <form class="inline" method="post" action="{{ url_for('ui.job_enabled', slug=job.slug) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="enabled" value="{{ '0' if job.enabled else '1' }}">
+          <button type="submit">{{ 'Disable' if job.enabled else 'Enable' }}</button>
+        </form>
+        <a href="{{ url_for('ui.job_delete', slug=job.slug) }}">Delete…</a>
+      </td>
+      {% endif %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>No jobs yet.{% if current_user.is_admin %} Create one to get its report token.{% endif %}</p>
+{% endif %}
+{% endblock %}

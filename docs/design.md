@@ -1267,15 +1267,16 @@ alerts:
     token_env: BL_NTFY_TOKEN
   - type: webhook
     url: https://hooks.example.com/backup-ledger
-    secret_env: BL_WEBHOOK_SECRET    # HMAC signature header
+    secret_env: BL_WEBHOOK_SECRET    # signs "<timestamp>.<body>" (§6.6)
 health:
   token_env: BL_HEALTH_TOKEN         # optional, §6.5
 ```
 
 - **CLI** (`backup-ledger-server`): `serve`, `db upgrade`, `db check`,
   `token new --job <job> [--rotate]`, `token revoke --job <job>`,
-  `user create [--admin] <name>`, `user reset-password <name>`, `version`. Later:
-  `alerts test`, `restore-test record --job <job>` (0.3).
+  `user create [--admin] <name>`, `user reset-password <name>`, `alerts test` (sends a
+  test alert on every configured channel; exit 1 if none is configured or one fails),
+  `version`. Later: `restore-test record --job <job>` (0.3).
 - Later: a TOTP second factor, then OIDC (§10).
 - *Superseded (proposed default before 2026-12-13):* no accounts, a read-only UI behind
   forward-auth or on the LAN, admin actions only in `server.yml` + CLI.
@@ -1292,15 +1293,19 @@ admins also see the admin pages.
 | **Change password** | every user | Current + new password; forced after an admin reset or for new users |
 | **Jobs** (home) | all | One row per job: name, status badge (§6.3) or *awaiting first report*, **last run** result (`uploaded` / `unchanged` / `failed` / `missed`) and time, **last change** (time of the last upload whose `content_hash` differed from the one before), **last upload**, newest object size, next due, **verified** (✓ / ✗ / pending, with age), last error, overlaps if any. Admins: **New job**, **Rotate token**, **Disable / Enable**, **Delete** (typed confirmation; deletes the job's history, never storage) |
 | **New job** / **token shown once** | admin | Job name (same rules as the agent's `job`); the minted token as `BL_REPORT_TOKEN=…`, shown once |
-| **Job detail** | all | Config summary from the latest report (recipe, sources, schedule, tiers, `skip_unchanged`, effective `max_upload_age`), run history (paged), verification history per tier, health endpoint URL |
+| **Job detail** | all | Config summary from the latest report (recipe, sources, schedule, tiers and buckets, `skip_unchanged`), run history (paged, 50 rows a page), verification history per tier, current findings (admins get **Acknowledge hide markers**, audit-logged), the health endpoint URL (without any token). Admins also get rotate / revoke token, disable / enable, delete |
 | **Run detail** | all | Timeline, per-source status and sizes, `content_hash`, object keys per tier (or, for `unchanged`, the upload it matches, with a link), agent version, redacted error |
-| **Buckets** | all | Endpoint, bucket, list-key id (secret never shown), last listing time/result |
-| **Alerts** | all | Configured channels (secrets never shown), recent alert events |
+| **Buckets** | all | Endpoint, bucket, list-key id (last 4 characters only; the key is never shown), last listing time and result |
+| **Alerts** | all | Configured channels (the URL's host only, never a path, topic or secret), recent alert events. Admins: **Send test alert** (POST + CSRF, audit-logged) |
 | **Users** | admin | Users, roles, state, last login; create, change role, disable/enable, force password change, revoke sessions, delete |
 
-Run history collapses consecutive `unchanged` runs into one row ("unchanged × 23,
-01:00–23:00, verified against run 6f1c2c8e"), so an hourly job stays readable: a day
-of an idle hourly job reads as one upload row and one collapsed row.
+Run history collapses consecutive `unchanged` runs into one row ("unchanged ×23, from
+2026-12-14 01:00 UTC to 2026-12-14 23:00 UTC, against run 6f1c2c8e"), so an hourly job
+stays readable: a day of an idle hourly job reads as one upload row and one collapsed
+row. The Jobs page sorts failing jobs first (by the status precedence of §6.3), then jobs
+pending their first verification, then awaiting, ok and disabled ones. No page renders a
+secret, a token, a list key or an object's content; a test renders every page with known
+secret values in the environment and asserts that none appears.
 
 ### 6.3 Bucket verification and job status
 
@@ -1317,8 +1322,15 @@ it say *why* there's no new object: looking at the bucket alone, "nothing change
   buckets named in its config; a report naming another bucket is "not verified: no list
   key for bucket".
 
+**Which runs are verified.** Recent ones: runs received in the last 3 days (at most 500),
+plus the run the newest `unchanged` run points at and the last `uploaded` run, so a long
+idle streak still has its reference. A run outside that window keeps the verdict it had.
+Older objects are not re-checked, because lifecycle rules legitimately expire them.
+
 **Verifying an `uploaded` run.** Verified when every object it reports exists as the
-**current** (not hidden) version in its tier, with the reported encrypted size.
+**current** (not hidden) version in its tier, with the reported encrypted size. A
+reported object that is **missing** from the listing is `not verified`; one that is
+**hidden** (a delete marker is now the latest version) is **tamper**.
 
 **Verifying an `unchanged` run.** The server looks up the run named in
 `unchanged_since` (it has that run's earlier report) and checks:
@@ -1331,7 +1343,10 @@ it say *why* there's no new object: looking at the bucket alone, "nothing change
 
 If all hold, the run is **verified-unchanged**. If the referenced object is missing or
 hidden, or the size or hash disagrees, that's an **inconsistency** alert: the agent
-claims nothing changed since an object that isn't there (or isn't what it was). If the
+claims nothing changed since an object that isn't there (or isn't what it was). An
+inconsistency is raised for the **newest** `unchanged` run only, so an old reference that
+a lifecycle rule has since expired never reads as tampering; older `unchanged` runs just
+show their own verdict. If the
 server never received the referenced run's report (e.g. the outbox gave up during a
 long outage), it checks the key and size from `unchanged_since` against the listing and
 marks the run `not verified: reference not previously reported` without a tamper alert;
@@ -1349,7 +1364,12 @@ upload interval is not the schedule interval, because skips are expected:
 | `long` | 31 days + one schedule interval |
 
 Every upload goes to the finest tier and due tiers force an upload each period (§4.6),
-so no tier has a planned gap and one rule per tier is enough. The **effective
+so no tier has a planned gap and one rule per tier is enough. A tier with **no current
+object at all** is `not verified: no object in <tier>`. When the exceeded tier's latest
+claim is `unchanged` the result is `stale` (the agent keeps saying nothing changed but no
+upload happened); when it is `uploaded` the result is `not verified`. If the **latest
+final run `failed`** no age verdict is made: the failure is the explanation (and the
+`failed` status already alerts); the ages are still recorded. The **effective
 `max_upload_age`** is `min(reported max_upload_age, max_upload_age_limit)` from
 `server.yml`, so an agent can't widen its own window by reporting a huge value.
 
@@ -1367,6 +1387,12 @@ uses these names.
 | `not verified` | job, derived | reported, but the listing disagrees (missing, hidden, wrong size, or the bucket-only age check fails) | no |
 | `stale` | job, derived | reports keep arriving (typically `unchanged`), but the newest verified upload is older than the effective `max_upload_age` + one schedule interval + grace | no |
 
+Four states are added beyond the table: `verification_failing` (a listing itself failed:
+bad or missing list key, provider error, a bucket not in `server.yml`; ranks just after
+`not verified`), `revision` (the agent's `api_revision` is outside the accepted range;
+ranks between `failed` and overlaps), and the healthy `awaiting` (no report yet) and
+`disabled`, which never alert.
+
 `stale` is what catches an agent that keeps saying "unchanged" but never uploads: the
 claims are well-formed, the referenced object may even be fine, but the forced upload
 didn't happen. `missed` is the silent agent; `not verified` is the agent whose claim
@@ -1377,7 +1403,24 @@ inconsistency/tamper > `not verified` > `stale` > `missed` > `failed` > overlaps
   hide/delete marker under the job's prefix (a write-only key on B2 can hide files by
   name — it can't delete locked versions, but hiding is a red flag), an `unchanged`
   run pointing at a missing or hidden object (inconsistency, above), an object the agent
-  never reported, or an object far larger than the job's recent sizes.
+  never reported, or an object far larger than the job's recent sizes. Details:
+  - **Hide markers and acknowledgement.** A marker is a finding until an admin
+    **acknowledges** it on the job page. Acknowledging stores the markers' version IDs
+    in `known_markers` and is audit-logged (`finding.acknowledged`); from then on the
+    marker is passed to verification as known. Only acknowledged markers are known:
+    merely having *alerted* does not hide a marker, so a tamper status stays failing
+    (with reminders) until someone looks. A reported object that is hidden *now* stays a
+    tamper finding (`object hidden`) after acknowledgement until a newer upload
+    replaces it as the latest claim.
+  - **Unreported objects.** A current object under the job's prefix that no report
+    in the verified window names, modified since the window began, is flagged once it
+    is older than 15 minutes (the report may still be in flight: agents upload, then
+    report). Findings clear on their own when the object leaves the window.
+  - **Size anomaly.** The newest object in a tier is flagged when it is more than 3x
+    the median of the previous 10 object sizes in that tier (needs at least 3 earlier
+    objects). Reason `anomaly: newest object 4.2x the recent median size`, alerting as
+    kind `tamper` (high priority): a poisoned or runaway dump is exactly what it exists
+    to catch, and it is cleared by the next normal-sized object.
 - What verification does **not** prove: that the ciphertext decrypts or that the dump is
   restorable. That's the restore test (§7.3).
 
@@ -1385,7 +1428,9 @@ inconsistency/tamper > `not verified` > `stale` > `missed` > `failed` > overlaps
 
 - Expected schedule comes from the agent's reports (`schedule`, `timezone`,
   `next_run_at`); `schedule_override` in `server.yml` replaces it per job (useful before
-  the first report).
+  the first report). With an override the next expected run is the first cron tick after
+  the latest final report (or after the job was first seen or created, when there is
+  none), evaluated in the job's timezone; the override always wins over the report.
 - **Grace** scales with the interval: default `max(5m, 25% of the schedule interval)`
   plus the agent's jitter, capped at 1 h in total (hourly job: 15 min + 6 min = 21 min;
   nightly job: 1 h). An admin can override it per job (`grace:` in `server.yml`).
@@ -1410,8 +1455,14 @@ inconsistency/tamper > `not verified` > `stale` > `missed` > `failed` > overlaps
   `tamper: hide marker`, `3 overlaps in a row`). `uploaded` and `unchanged` runs that
   are verified are healthy.
 - `GET /health` → `200` if every enabled job is healthy, else `503` listing the failing
-  jobs.
-- Plain-text body, short, built for monitors that match on status or body text.
+  jobs, one `<job>: <reason>` line each. A disabled job is left out; an unknown job is
+  `404 unknown job`; a disabled job answers `200 disabled`; a job awaiting its first
+  report answers `200 awaiting first report`; a job that has reported but not been
+  verified yet answers `503 pending first verification` (a monitor sees it for under a
+  minute after the first report).
+- Plain-text body, short, built for monitors that match on status or body text. They
+  read the status the background worker stored (§6.10) and do no listing themselves, and
+  they are exempt from session auth: `BL_HEALTH_TOKEN` is their only guard.
 - Optional `BL_HEALTH_TOKEN`: when set, health endpoints need `?token=` or a bearer
   header; when unset they're open and reveal only job names and status (**Proposed — to
   confirm**: unset by default, documented as "set it if the server is reachable beyond
@@ -1422,6 +1473,28 @@ inconsistency/tamper > `not verified` > `stale` > `missed` > `failed` > overlaps
 - Channels (from `server.yml`): generic **webhook** (JSON POST, optional HMAC signature
   header) and **ntfy** (topic URL + optional token). One alert on state change (ok →
   failing), one reminder per `realert_interval` (default 24 h), one recovery message.
+  The state is kept per (job, kind) in `alert_states`, so a restart neither repeats nor
+  loses an alert. If **every** channel fails to deliver, the state is not advanced and
+  the send is retried five minutes later; failures are stored as `alert_events` (error
+  class or HTTP status only, never the URL or a secret).
+- **Webhook signature.** With `secret_env` set each request carries
+  `X-Backup-Ledger-Timestamp` (Unix seconds at send time) and
+  `X-Backup-Ledger-Signature: sha256=<hex>`, the HMAC-SHA256 of the ASCII string
+  `"<timestamp>.<raw request body>"` keyed with the secret. The timestamp is inside the
+  signed message, so a captured request cannot be replayed with a fresh one. A receiver
+  recomputes the HMAC over the header's timestamp, the dot and the exact body bytes,
+  compares in constant time, and **rejects a timestamp more than 5 minutes from its own
+  clock** (the replay window). Python:
+  `ok = hmac.compare_digest(sig, "sha256=" + hmac.new(secret, ts.encode() + b"." + body,
+  "sha256").hexdigest()) and abs(time.time() - int(ts)) <= 300`. The body is
+  `{"event","job","kind","state","reason","at","server_url"}` (`event`: `alert`,
+  `reminder`, `recovery` or `test`). Without a secret the request is unsigned.
+- **ntfy** alerts and reminders for `tamper`, `failed` and `missed` use priority `high`;
+  everything else, recoveries and tests included, `default`.
+- A job that is **disabled**, or goes back to *awaiting*, recovers: its failing kinds
+  send one recovery message and stop.
+- **`alerts test`** (CLI) and the admin **Send test alert** button send an `event: test`
+  message on every channel; neither touches any job's alert state.
 - Events: run `failed`, run `missed`, `not verified`, `stale`, inconsistency (an
   `unchanged` run pointing at a missing, hidden or different object), tamper signal,
   consecutive overlaps, agent revision outside range, verification itself failing (bad
@@ -1454,7 +1527,11 @@ run_overlaps(id, job_id, tick_at, reported_in_run_pk)       -- only if an agent 
 verifications(id, job_id, tier, checked_at, newest_key, newest_bytes, newest_at,
               matched_run_pk, hide_markers, unknown_objects, status, detail)
 bucket_checks(id, bucket, checked_at, status, detail)
-alert_events(id, job_id, kind, state, sent_at, channel, detail)
+alert_events(id, job_id, kind, state, sent_at, channel, detail)   -- job_id NULL for tests
+alert_states(id, job_id, kind, failing, last_sent_at, reason)      -- UNIQUE(job_id, kind)
+known_markers(id, job_id, tier, object_key, version_id, marker_at, first_seen_at,
+              acknowledged_at, acknowledged_by)      -- UNIQUE(job_id, tier, version_id)
+job_findings(id, job_id, kind, reason, tier, object_key, found_at, recorded_at)
 restore_tests(id, job_id, tested_at, result, note)          -- 0.3
 job_tokens(id, job_id, token_sha256 UNIQUE, created_at, created_by, revoked_at,
            last_used_at)                            -- one row with revoked_at NULL per job
@@ -1479,11 +1556,16 @@ audit_log(id, at, actor, ip, action, target, detail)
   `unchanged` runs are kept `unchanged_days` (default 90), `uploaded` and `failed` runs
   and alert events `keep_days` (default 730), and a run referenced by a kept
   `unchanged` run is kept as long as that run is. A nightly pruning pass deletes older
-  rows; it touches only the server's own database, never storage. With the defaults an
-  idle hourly job holds about 2,200 `unchanged` rows plus its uploads.
+  rows; it touches only the server's own database, never storage. The newest run of
+  each kind that a job's "last run / upload / change" names is also kept. `verifications`
+  and `bucket_checks` rows go after `unchanged_days`. With the defaults an idle hourly
+  job holds about 2,200 `unchanged` rows plus its uploads.
 
 Migrations via Alembic from the first server release (the code-checkin standard's
-migration check applies).
+migration check applies): `0001` is the initial schema, `0002` adds `alert_states`,
+`known_markers` and `job_findings`. `job_findings` is the tamper-level findings of a
+job's latest verification, replaced each time; `verifications` has one row per tier per
+verification.
 
 ### 6.8 The server's own backup
 
@@ -1509,6 +1591,37 @@ separate external HTTP monitor on `/health` covers "the server itself is down".
   Python with no fork model to tune.
 - Needs outbound HTTPS to the storage endpoint(s) and to alert targets; inbound only from
   agents, browsers (through the proxy) and monitors.
+
+### 6.10 The background worker
+
+One daemon thread (`backup_ledger/server/worker.py`) in the server process does all the
+work that isn't a request. **The server runs exactly one process**, so there is exactly
+one worker: there is no lock file, and running several server processes against one
+`/data` is unsupported (SQLite has one writer, and two workers would double-send alerts).
+Requests only *enqueue* (`hooks.on_report`, after a final report commits); they never
+list a bucket.
+
+- **Verification** of every job every `verify_interval` (default 1 h; `defaults:` in
+  `server.yml`), a few seconds after start, and again about **30 s after a final report**
+  (debounced per job: later reports inside the window share one verification). For an
+  enabled job with a report it lists each tier's bucket under `<job>/<tier>/` with that
+  bucket's list-only key, builds the verification input from the recent runs (§6.3), runs
+  the pure logic (`backup_ledger/server/logic/`), and stores a `verifications` row per
+  tier, a `bucket_checks` row per bucket, the per-run verdicts, the findings and the
+  job's status. The database is not held open while listing.
+- **Status evaluation without listing** every minute for every job: it recomputes the
+  status from the latest verification result, the run history and the clock, which is
+  what notices a **missed run** between hourly listings. A job whose newest final report
+  has not been verified yet keeps its last verified status until the debounced
+  verification runs.
+- **Alerts** are evaluated after every status computation (§6.6).
+- **Errors.** A listing error (bad key, provider outage, a bucket missing from
+  `server.yml`) becomes `verification_failing` for the job and a failed `bucket_checks`
+  row; error text is redacted of every secret the server holds before it is stored.
+  An unexpected exception is logged and the loop continues; the worker never crashes the
+  server.
+- **History pruning** once a day (about 03:00 UTC) per `history:` (§6.7); it deletes only
+  rows in the server's own database.
 
 ---
 

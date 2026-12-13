@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Buckets{% endblock %}
+{% block content %}
+<h1>Buckets</h1>
+<p>The server lists these buckets with a list-only key. Keys are never shown; only the last four characters of the key ID.</p>
+{% if buckets %}
+<table>
+  <thead><tr><th scope="col">Bucket</th><th scope="col">Endpoint</th><th scope="col">List key ID</th><th scope="col">Last listing</th><th scope="col">Result</th></tr></thead>
+  <tbody>
+  {% for b in buckets %}
+    <tr><td>{{ b.cfg.name }}</td><td>{{ b.cfg.endpoint }}</td>
+      <td>{{ b.key_hint }}{% if not b.key_set %} <span class="tag">key missing</span>{% endif %}</td>
+      <td>{{ b.check.checked_at|dt if b.check else '-' }}</td>
+      <td>{% if b.check %}<span class="badge {{ 'ok' if b.check.status == 'ok' else 'bad' }}">{{ b.check.status }}</span> {{ b.check.detail or '' }}{% else %}-{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}<p>No buckets are configured in server.yml.</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}First-run setup{% endblock %}
+{% block content %}
+<h1>First-run setup</h1>
+<p>Create the first admin account. The one-time setup token is in
+<code>{{ token_path }}</code> on the server (readable only by the server's user).</p>
+{% include "_errors.html" %}
+<form method="post" action="{{ url_for('ui.setup') }}" class="stack">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label for="setup_token">Setup token</label>
+  <input id="setup_token" name="setup_token" type="password" autocomplete="off" required>
+  <label for="username">Admin username</label>
+  <input id="username" name="username" value="{{ username }}" autocomplete="username" required>
+  <label for="password">Password (at least 12 characters)</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" required>
+  <label for="confirm">Confirm password</label>
+  <input id="confirm" name="confirm" type="password" autocomplete="new-password" required>
+  <button type="submit">Create admin</button>
+</form>
+{% endblock %}

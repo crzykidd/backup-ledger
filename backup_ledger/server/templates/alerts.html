@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Alerts{% endblock %}
+{% block content %}
+<h1>Alerts</h1>
+{% if sent == 'ok' %}<p class="notice">Test alert sent.</p>
+{% elif sent == 'failed' %}<p class="errors">The test alert failed on at least one channel; see the events below.</p>
+{% elif sent == 'none' %}<p class="errors">No alert channel is configured.</p>{% endif %}
+<h2>Channels</h2>
+{% if channels %}
+<table>
+  <thead><tr><th scope="col">Type</th><th scope="col">Target (host only)</th></tr></thead>
+  <tbody>{% for c in channels %}<tr><td>{{ c.kind }}</td><td>{{ c.name }}</td></tr>{% endfor %}</tbody>
+</table>
+{% else %}<p>No channels are configured in server.yml.</p>{% endif %}
+{% if current_user.is_admin %}
+<form method="post" action="{{ url_for('ui.alerts_test') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button type="submit">Send test alert</button>
+</form>
+{% endif %}
+<h2>Recent events</h2>
+{% if events %}
+<table>
+  <thead><tr><th scope="col">When</th><th scope="col">Job</th><th scope="col">Kind</th><th scope="col">State</th><th scope="col">Channel</th><th scope="col">Detail</th></tr></thead>
+  <tbody>
+  {% for ev, slug in events %}
+    <tr><td>{{ ev.sent_at|dt }}</td><td>{{ slug or '-' }}</td><td>{{ ev.kind }}</td><td>{{ ev.state }}</td><td>{{ ev.channel or '-' }}</td><td>{{ ev.detail or '' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}<p>No alerts have been sent.</p>{% endif %}
+{% endblock %}

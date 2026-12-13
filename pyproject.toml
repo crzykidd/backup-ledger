@@ -13,17 +13,28 @@ dependencies = [
   "pydantic>=2.7,<3",
   "pyyaml>=6,<7",
   "croniter>=2.0",
-  "boto3>=1.34",  # used by the upload step (build part 3)
+  "boto3>=1.34",  # agent upload step; server bucket listing
 ]
 
 [project.optional-dependencies]
+# Server-only dependencies; the server image installs `backup-ledger[server]`, the agent
+# image doesn't (docs/decisions.md, 0.2 server core).
+server = [
+  "flask>=3.1,<4",
+  "sqlalchemy>=2.0,<3",
+  "alembic>=1.13,<2",
+  "argon2-cffi>=23.1",
+  "waitress>=3.0,<4",
+]
 dev = [
   "pytest>=8",
   "ruff>=0.6",
+  "moto[s3]>=5",
 ]
 
 [project.scripts]
 backup-ledger-agent = "backup_ledger.agent.cli:main"
+backup-ledger-server = "backup_ledger.server.cli:main"
 
 # Source primitives register here; third-party packages can add their own.
 [project.entry-points."backup_ledger.sources"]
@@ -62,4 +73,5 @@ select = ["E", "F", "I", "B", "UP", "S"]
 testpaths = ["tests"]
 markers = [
   "config_validation: validates every example agent.yml and every recipe (CI check 'Config validation')",
+  "integration: needs Docker; skipped when unavailable",
 ]

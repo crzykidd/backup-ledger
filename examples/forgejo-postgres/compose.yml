@@ -31,7 +31,7 @@ services:
 
   # Hourly, database only: frequent + daily + weekly tiers.
   backup-db:
-    image: ghcr.io/crzykidd/backup-ledger-agent:0
+    image: ghcr.io/crzykidd/backup-ledger-agent:${BL_TAG:-dev}
     restart: unless-stopped
     depends_on: [db]
     environment:
@@ -51,7 +51,7 @@ services:
 
   # Nightly full backup (recipe): database + data dir; daily + weekly tiers.
   backup:
-    image: ghcr.io/crzykidd/backup-ledger-agent:0
+    image: ghcr.io/crzykidd/backup-ledger-agent:${BL_TAG:-dev}
     restart: unless-stopped
     depends_on: [db]
     environment:

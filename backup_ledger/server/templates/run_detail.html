@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Run {{ run.run_id|short }}{% endblock %}
+{% block content %}
+<h1>Run {{ run.run_id|short }} of <a href="{{ url_for('ui.job_detail', slug=job.slug) }}">{{ job.slug }}</a></h1>
+<dl>
+  <dt>Run ID</dt><dd><code>{{ run.run_id }}</code></dd>
+  <dt>Result</dt><dd>{{ run.status }}</dd>
+  <dt>Host / agent</dt><dd>{{ run.host or '-' }} / {{ run.agent_version or '-' }} (API revision {{ run.api_revision }})</dd>
+  <dt>Recipe</dt><dd>{{ run.recipe or '-' }}</dd>
+  <dt>Timeline</dt><dd>started {{ run.started_at|dt }}; ended {{ run.ended_at|dt }}; report received {{ run.received_at|dt }}</dd>
+  <dt>Bundle size</dt><dd>{{ run.bytes|size }}</dd>
+  <dt>Content hash</dt><dd><code>{{ run.content_hash or '-' }}</code></dd>
+  <dt>Verification</dt><dd>{{ run.verify_status or ('not applicable' if run.status in ('failed', 'running') else 'pending') }}{% if run.verify_detail %}: {{ run.verify_detail }}{% endif %}{% if run.verified_at %} ({{ run.verified_at|dt }}){% endif %}</dd>
+  {% if run.overlaps %}<dt>Overlaps</dt><dd>{{ run.overlaps }}</dd>{% endif %}
+  {% if run.error %}<dt>Error</dt><dd>{{ run.error }}</dd>{% endif %}
+</dl>
+
+{% if run.status == 'unchanged' %}
+<h2>Unchanged since</h2>
+<p>{% if reference %}<a href="{{ url_for('ui.run_detail', pk=reference.id) }}">run {{ run.unchanged_since_run_id|short }}</a>{% else %}run {{ run.unchanged_since_run_id|short }} (never reported to this server){% endif %},
+  uploaded {{ run.unchanged_since_uploaded_at|dt }}, {{ run.unchanged_since_bytes|size }}.</p>
+{% endif %}
+
+<h2>Objects</h2>
+{% set listed = own if own else refs %}
+{% if listed %}
+<table>
+  <thead><tr><th scope="col">Tier</th><th scope="col">Bucket</th><th scope="col">Object key</th><th scope="col">Size</th></tr></thead>
+  <tbody>
+  {% for u in listed %}
+    <tr><td>{{ u.tier }}</td><td>{{ u.bucket }}</td><td><code>{{ u.object_key }}</code></td><td>{{ u.bytes|size }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if not own %}<p>These are the objects the run points at, not new uploads.</p>{% endif %}
+{% else %}<p>None.</p>{% endif %}
+
+{% if sources %}
+<h2>Sources</h2>
+<table>
+  <thead><tr><th scope="col">Source</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Size</th><th scope="col">Files</th></tr></thead>
+  <tbody>
+  {% for src in sources %}
+    <tr><td>{{ src.name }}</td><td>{{ src.type }}</td><td>{{ src.status }}</td><td>{{ src.bytes|size }}</td><td>{{ src.files if src.files is not none else '-' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

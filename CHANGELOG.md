@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- README install section (image tags, prerequisites, pip install from git) and an
+  examples table; example compose files take the image tag from `BL_TAG` (default
+  `dev` until `v0.1.0`).
+- Image publishing (`Publish images` workflow) for both `backup-ledger-agent` and
+  `backup-ledger-server` to GHCR: `:dev` and `:sha-<short>` from `dev`, `:latest` and
+  `:sha-<short>` from `main`, and `:latest`, `:<semver>`, `:<major>` on a release. The
+  smoke test runs before push and a release fails if `VERSION` differs from the tag.
+- GHCR retention (`Registry retention` workflow): per image, keeps the 30 newest `sha-*`
+  and 15 newest semver versions, never `latest`, `dev` or a bare major.
+- Dependabot weekly updates for pip, Docker and GitHub Actions, targeting `dev`.
+
+- Server status pages, verification, health and alerts: a background worker lists each
+  tier's bucket with the list-only key (every `verify_interval` and shortly after each
+  report), verifies reports against the listing, tracks missed runs every minute and
+  prunes history nightly. Pages for jobs, job and run detail (collapsed `unchanged`
+  history, findings, verification history), buckets and alerts; admins can acknowledge
+  hide markers and send a test alert. `GET /health` and `GET /health/jobs/<job>` return
+  plain-text `200 ok` or `503 <reason>`, optionally behind `BL_HEALTH_TOKEN`. Alerts go
+  to ntfy and signed webhooks (`X-Backup-Ledger-Signature` is HMAC-SHA256 over
+  `"<timestamp>.<body>"` with the timestamp in `X-Backup-Ledger-Timestamp`) with one
+  alert, daily reminders and one recovery per job and kind; `backup-ledger-server
+  alerts test` sends a test alert. A new migration adds the alert state, known marker
+  and finding tables.
+
 - Server core (`backup-ledger-server`, image `backup-ledger-server`): Flask app, SQLite
   (WAL) with Alembic migrations run on start, `server.yml` settings (`*_env` names
   only; an `age` identity in config or env is refused).

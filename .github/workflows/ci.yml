@@ -1,12 +1,11 @@
 name: CI
 
-# code-checkin-and-pr required checks, for the agent. Runs on PRs to main and pushes to
-# dev and main. Note: sibling repos run push-only because PR + push produced duplicate
-# same-named check runs; revisit if that shows up here.
+# code-checkin-and-pr required checks, for the agent and the server. Runs on PRs to main
+# and pushes to dev and main. Note: sibling repos run push-only because PR + push
+# produced duplicate same-named check runs; revisit if that shows up here.
 #
-# Not yet: the server's "Migration check" arrives in 0.2 with the server and its
-# Alembic chain. Image publishing (dev/latest/semver tags, retention) arrives with
-# release preparation for 0.1; nothing is pushed from this workflow.
+# Not yet: image publishing (dev/latest/semver tags, retention) arrives with release
+# preparation; nothing is pushed from this workflow.
 
 on:
   pull_request:
@@ -26,7 +25,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install -e '.[dev]'
+      - run: pip install -e '.[dev,server]'
       - run: ruff check .
       - run: ruff format --check .
 
@@ -38,7 +37,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install -e '.[dev]'
+      # age + zstd for the real round-trip test; Docker (preinstalled on the runner) for
+      # the `integration` tests, which run here too.
+      - run: sudo apt-get update && sudo apt-get install -y age zstd
+      - run: pip install -e '.[dev,server]'
       - run: pytest
 
   config-validate:
@@ -49,9 +51,27 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install -e '.[dev]'
+      - run: pip install -e '.[dev,server]'
       # Every examples/**/agent.yml and every recipes/*.yml, against the config schema.
       - run: pytest -m config_validation -v
+
+  migration-check:
+    name: Migration check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -e '.[server]'
+      # Alembic from an empty SQLite database to head, then fail on any drift between
+      # the models and the migration chain (the `alembic check` equivalent).
+      - name: Upgrade a fresh database to head and check for drift
+        run: |
+          set -eu
+          export BL_DATA_DIR="$(mktemp -d)" BL_SERVER_CONFIG=""
+          backup-ledger-server db upgrade
+          backup-ledger-server db check
 
   compose-validate:
     name: Compose validation
@@ -84,6 +104,18 @@ jobs:
           push: false
           load: true
           tags: backup-ledger-agent:ci
-      - name: Smoke test
+      - name: Smoke test (agent)
         if: github.event_name == 'pull_request'
         run: docker/smoke-test.sh backup-ledger-agent:ci
+      - name: Build server image (no push)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/server.Dockerfile
+          push: false
+          load: true
+          tags: backup-ledger-server:ci
+      - name: Smoke test (server)
+        if: github.event_name == 'pull_request'
+        run: docker/server-smoke-test.sh backup-ledger-server:ci

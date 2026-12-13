@@ -5,6 +5,65 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ---
 
+## 2026-12-13 — Server verification and alerting: acknowledgement, windows and the worker
+
+- **What.** The server's verification (0.2, S3) makes these calls; details are in design
+  §6.3–§6.6 and §6.10.
+  - **Marker acknowledgement.** Hide markers are findings until an admin acknowledges
+    them (`known_markers`, audit action `finding.acknowledged`). Only *acknowledged*
+    markers are passed to verification as known. A marker does not stop being a finding
+    because an alert was sent: otherwise the next hourly verification would see "no
+    findings" and send a recovery for something nobody looked at. Alert state lives in
+    `alert_states`, separate from markers.
+  - **Unreported-object window.** An object is "unreported" only if it was modified at
+    or after the oldest verified run was received, and is older than 15 minutes. Agents
+    upload, then report, so a fresh object without a report is normal for a moment;
+    objects older than the window (earlier history, lifecycle leftovers) are ignored.
+  - **Size anomaly is a tamper-level alert.** More than 3x the median of the previous 10
+    objects (at least 3 earlier) alerts as kind `tamper`, `anomaly:` in the reason,
+    high ntfy priority. Rejected: a separate soft "warning" kind. It would need its own
+    severity, channel routing and UI for a signal whose whole purpose is catching a
+    poisoned or runaway dump; a false positive costs one acknowledgement-free clear
+    (the next normal object).
+  - **Only recent runs are verified.** Runs from the last 3 days (max 500), plus the run
+    the newest `unchanged` run references and the last `uploaded` run. Verifying old
+    runs would turn every lifecycle-expired object into a `not verified` or a false
+    inconsistency; the newest-unchanged-only rule for inconsistencies has the same
+    reason.
+  - **One process, one worker thread.** In-process queue and loops, no file lock. The
+    server is already single-process (waitress threads, SQLite single writer). Rejected:
+    gunicorn workers plus a `/data` file lock (complexity for no gain at this size).
+  - **Webhook signature is HMAC-SHA256 over `"<timestamp>.<body>"`**, with the timestamp
+    in `X-Backup-Ledger-Timestamp` (send time). S2's first version signed the body only,
+    which allows replay of a captured request; receivers now check a 5 minute window.
+    Nothing had shipped, so there is no compatibility shim.
+  - **A send that fails everywhere is retried.** If every channel fails, `alert_states`
+    is left as it was and the send is retried after 5 minutes, so a short outage of the
+    alert target does not swallow an alert. Partial success counts as delivered.
+  - **Missed runs are evaluated every minute from cached verification results**, not
+    from fresh listings; a job whose newest report is not verified yet keeps its last
+    verified status until the debounced (30 s) verification runs. A job that has
+    reported but never been verified answers `503 pending first verification`.
+
+---
+
+## 2026-12-13 — Images publish for linux/amd64 only; one workflow, matrix over both images
+
+- **What.** `publish.yml` builds `agent` and `server` with a matrix (fail-fast, so a
+  failure in one stops the other), tags both identically from the one `VERSION`, and
+  smoke-tests each image (load, test, then push from cache) before it is pushed.
+  Retention is a separate workflow, run after each successful publish and weekly, with a
+  matrix over both packages.
+- **Why amd64 only.** The reference project is single-arch and arm64 packages for the
+  agent toolbox (PGDG, MariaDB client) and the server's native wheels are unverified
+  here. Adding `linux/arm64` needs a prototype build and a QEMU or native runner, and
+  the smoke test would then run on one arch only. Revisit when someone needs arm64.
+- **Retention caveat.** `GITHUB_TOKEN` can delete versions only if the repo has Admin
+  access to each package (set in the package settings after the first push). Untagged
+  versions are never deleted because tagged manifests may reference them.
+- **Dependabot.** Docker updates watch `/docker` only; pip updates are grouped
+  (minor/patch), majors arrive as their own PRs.
+
 ## 2026-12-13 — Server has local logins in v1 (reverses forward-auth-only)
 
 - **What.** Maintainer decision, reversing design decision 6's proposed default: the

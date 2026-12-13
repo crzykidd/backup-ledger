@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block title %}{{ job.slug }}{% endblock %}
+{% block content %}
+<h1>{{ job.slug }}
+  {% if not job.enabled %}<span class="badge muted">disabled</span>
+  {% else %}<span class="badge {{ css }}">{{ state }}</span>{% endif %}</h1>
+<p>{{ reason }}</p>
+
+{% if current_user.is_admin %}
+<div class="actions">
+  <form class="inline" method="post" action="{{ url_for('ui.job_rotate', slug=job.slug) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Rotate token</button>
+  </form>
+  <form class="inline" method="post" action="{{ url_for('ui.job_revoke', slug=job.slug) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="danger">Revoke token</button>
+  </form>
+  <form class="inline" method="post" action="{{ url_for('ui.job_enabled', slug=job.slug) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="from" value="detail">
+    <input type="hidden" name="enabled" value="{{ '0' if job.enabled else '1' }}">
+    <button type="submit">{{ 'Disable' if job.enabled else 'Enable' }}</button>
+  </form>
+  <a href="{{ url_for('ui.job_delete', slug=job.slug) }}">Delete…</a>
+</div>
+{% endif %}
+
+<h2>Configuration</h2>
+{% if job.awaiting_first_report %}
+<p>Awaiting the first report.</p>
+{% else %}
+<dl>
+  <dt>Recipe</dt><dd>{{ job.recipe or '-' }}</dd>
+  <dt>Host</dt><dd>{{ job.host or '-' }}</dd>
+  <dt>Agent version</dt><dd>{{ job.agent_version or '-' }} (API revision {{ job.api_revision }})</dd>
+  <dt>Schedule</dt><dd>{{ job.schedule or '-' }}{% if job.timezone %} ({{ job.timezone }}){% endif %}{% if override and override.schedule_override %}, overridden by the server: {{ override.schedule_override }}{% endif %}</dd>
+  <dt>Next due</dt><dd>{{ next_due|dt if next_due else '-' }}</dd>
+  <dt>Skip unchanged</dt><dd>{{ 'yes' if job.skip_unchanged else 'no' if job.skip_unchanged is not none else '-' }}</dd>
+  <dt>Max upload age (reported)</dt><dd>{{ job.max_upload_age_s // 3600 ~ ' h' if job.max_upload_age_s else '-' }}</dd>
+  <dt>Health URL</dt><dd><code>{{ health_url }}</code></dd>
+</dl>
+{% endif %}
+
+<h2>Tiers and buckets</h2>
+{% if tiers %}
+<table>
+  <thead><tr><th scope="col">Tier</th><th scope="col">Bucket</th><th scope="col">Expected upload interval</th><th scope="col">Finest</th></tr></thead>
+  <tbody>
+  {% for t in tiers %}
+    <tr><td>{{ t.tier }}</td><td>{{ t.bucket or '-' }}</td>
+      <td>{{ (t.expected_interval_s // 3600) ~ ' h' if t.expected_interval_s else '-' }}</td>
+      <td>{{ 'yes' if t.is_finest else '' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}<p>None reported yet.</p>{% endif %}
+
+{% if source_run and source_run.sources %}
+<h2>Sources (latest upload, <a href="{{ url_for('ui.run_detail', pk=source_run.id) }}">{{ source_run.run_id|short }}</a>)</h2>
+<table>
+  <thead><tr><th scope="col">Source</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Size</th><th scope="col">Files</th></tr></thead>
+  <tbody>
+  {% for src in source_run.sources|sort(attribute='name') %}
+    <tr><td>{{ src.name }}</td><td>{{ src.type }}</td><td>{{ src.status }}</td><td>{{ src.bytes|size }}</td><td>{{ src.files if src.files is not none else '-' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<h2>Findings</h2>
+{% if findings %}
+<table>
+  <thead><tr><th scope="col">Finding</th><th scope="col">Tier</th><th scope="col">Object</th><th scope="col">When</th></tr></thead>
+  <tbody>
+  {% for f in findings %}
+    <tr><td>{{ f.reason }}</td><td>{{ f.tier or '-' }}</td><td><code>{{ f.object_key or '-' }}</code></td><td>{{ f.found_at|dt }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if current_user.is_admin %}
+  {% if pending_markers %}
+  <form method="post" action="{{ url_for('ui.job_acknowledge', slug=job.slug) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <p>{{ pending_markers }} hide marker(s) not yet acknowledged. Acknowledging says you know about them; it is audit-logged.</p>
+    <button type="submit">Acknowledge hide markers</button>
+  </form>
+  {% else %}
+  <p>Nothing to acknowledge: these findings clear themselves when the listing no longer shows them.</p>
+  {% endif %}
+{% endif %}
+{% else %}<p>None.</p>{% endif %}
+
+<h2>Verification history</h2>
+{% for tier, rows in verifications.items() %}
+<h3>{{ tier }}</h3>
+{% if rows %}
+<table>
+  <thead><tr><th scope="col">Checked</th><th scope="col">Result</th><th scope="col">Newest object</th><th scope="col">Size</th><th scope="col">Hide markers</th><th scope="col">Unknown objects</th><th scope="col">Detail</th></tr></thead>
+  <tbody>
+  {% for v in rows %}
+    <tr><td>{{ v.checked_at|dt }}</td><td>{{ v.status }}</td>
+      <td>{{ v.newest_at|dt if v.newest_at else '-' }}</td><td>{{ v.newest_bytes|size }}</td>
+      <td>{{ v.hide_markers }}</td><td>{{ v.unknown_objects }}</td><td>{{ v.detail or '' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}<p>Not verified yet.</p>{% endif %}
+{% else %}<p>No tiers yet.</p>{% endfor %}
+
+<h2>Run history</h2>
+{% if groups %}
+<table>
+  <thead><tr><th scope="col">Started</th><th scope="col">Result</th><th scope="col">Size</th><th scope="col">Verified</th><th scope="col">Error</th></tr></thead>
+  <tbody>
+  {% for g in groups %}
+    {% if g.collapsed %}
+    <tr><td colspan="2">unchanged ×{{ g.count }}, from {{ g.first|dt }} to {{ g.last|dt }}{% if g.ref %}, against run {{ g.ref|short }}{% endif %}
+        (<a href="{{ url_for('ui.run_detail', pk=g.run.id) }}">latest</a>)</td>
+      <td>-</td><td>{{ g.verify }}</td><td></td></tr>
+    {% else %}
+    <tr><td><a href="{{ url_for('ui.run_detail', pk=g.run.id) }}">{{ g.run.started_at|dt }}</a></td>
+      <td>{{ g.run.status }}</td><td>{{ g.run.bytes|size }}</td>
+      <td>{{ g.run.verify_status or ('-' if g.run.status in ('failed', 'running') else 'pending') }}</td>
+      <td>{{ g.run.error or '' }}</td></tr>
+    {% endif %}
+  {% endfor %}
+  </tbody>
+</table>
+<p>{% if page > 1 %}<a href="{{ url_for('ui.job_detail', slug=job.slug, page=page - 1) }}">Newer</a>{% endif %}
+  {% if more %}<a href="{{ url_for('ui.job_detail', slug=job.slug, page=page + 1) }}">Older</a>{% endif %}</p>
+{% else %}<p>No runs yet.</p>{% endif %}
+{% endblock %}

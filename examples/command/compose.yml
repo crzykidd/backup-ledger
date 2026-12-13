@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
 
   backup:
-    image: ghcr.io/crzykidd/backup-ledger-agent:0
+    image: ghcr.io/crzykidd/backup-ledger-agent:${BL_TAG:-dev}
     restart: unless-stopped
     depends_on: [app]
     environment:
