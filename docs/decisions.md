@@ -5,6 +5,34 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ---
 
+## 2026-12-13 — 0.1 foundation build: choices that weren't in the design
+
+- **Env overrides.** Top-level scalars use `BL_<FIELD>` (`BL_JOB`, `BL_SCHEDULE`,
+  `BL_JITTER`, `BL_RECIPE`) plus aliases `BL_LOG_LEVEL`, `BL_REPORT_URL`,
+  `BL_HEALTH_PORT`. Any other scalar is `BL_<SECTION>__<FIELD>[__<FIELD>]`
+  (`BL_DESTINATION__TIERS__DAILY__BUCKET`). Lists (`sources`, `recipients`, `exclude`)
+  are YAML-only. Overrides apply before recipe expansion and before validation, so the
+  secret rules still apply. Rejected: a per-field hand-written table (drifts from the
+  schema). Consequence: an env var *named* `BL_X__Y` is read as an override, so don't
+  use `__` in credential variable names.
+- **Build backend: hatchling**, version read from `VERSION` with a regex pattern; recipes
+  are force-included into the wheel and the image also copies them to
+  `/usr/share/backup-ledger/recipes` (`BL_RECIPES_DIR` overrides).
+- **PID 1 without tini.** `ENTRYPOINT ["backup-ledger-agent"]`, no wrapper (design
+  §4.2.3). Zombie reaping and signals become the agent's job in part 3.
+- **Checksum default `md5`** (`destination.checksum`), the safe choice for object-locked
+  buckets until prototype check #1 settles `sdk-default` per provider.
+- **Recipe `example_params`.** Required recipe params (`null`) have no default, so a
+  recipe may carry `example_params` that CI uses to expand it. Used only for validation.
+- **`max_upload_age` is raised, not rejected,** when shorter than the longest gap between
+  ticks (a warning is shown); `jitter` >= the shortest gap is rejected. Gaps are sampled
+  over 64 ticks in UTC.
+- **Debian's `backup` user.** The image already ships a `backup` user/group (id 34); it
+  is moved to uid/gid 10001 instead of adding a second one.
+- **`http` source is not in the schema** (design: lands in 0.3); a config using it fails
+  with "unknown source type".
+- **Tiers must use distinct buckets** (config error), since default lock is per bucket.
+
 ## 2026-12-13 — Build 0.1 in parallel with the prototype checks
 
 - **What.** Maintainer decision: the 0.1 build starts now instead of after the prototype

@@ -165,7 +165,9 @@ backup-ledger/
 
   This avoids the lockstep-upgrade trap where a producer and its server had to be
   upgraded together before anything worked.
-- **Stack (Proposed — to confirm):** Python 3.12+, pydantic for config and schemas,
+- **Stack (confirmed 2026-12-13):** Python 3.12+, pydantic v2 for config and schemas,
+  `croniter` for cron, hatchling for packaging, a Debian-slim agent image with PGDG
+  `pg_dump` 15-17 and a MariaDB client,
   `boto3`/`botocore` for S3, the `age` binary (from the image) for encryption, Flask +
   SQLAlchemy + Alembic + SQLite for the server (matches the author's other services),
   ruff, pytest.

@@ -1,0 +1,75 @@
+# Forgejo with two backup-ledger sidecars (design §4.10): an hourly database-only job
+# and a nightly full job. Each sidecar is one job with its own config, state volume,
+# write-only keys and report token. App and database services are minimal.
+# Validate with: docker compose --env-file .env.example config --quiet
+services:
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:11
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      FORGEJO__database__DB_TYPE: mysql
+      FORGEJO__database__HOST: db:3306
+      FORGEJO__database__NAME: forgejo
+      FORGEJO__database__USER: forgejo
+      FORGEJO__database__PASSWD: ${DB_PASSWORD}
+    volumes:
+      - ./data:/data
+
+  db:
+    image: mariadb:11
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+      MARIADB_USER: forgejo
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+      MARIADB_DATABASE: forgejo
+    volumes:
+      - db-data:/var/lib/mysql
+    # One-time setup for the backup user (grants UNVERIFIED until prototype check #7):
+    #   CREATE USER 'backup_ro'@'%' IDENTIFIED BY '<value of MYSQL_BACKUP_PASSWORD>';
+    #   GRANT SELECT, SHOW VIEW, TRIGGER, EVENT ON forgejo.* TO 'backup_ro'@'%';
+
+  # Hourly, database only: frequent + daily + weekly tiers.
+  backup-db:
+    image: ghcr.io/crzykidd/backup-ledger-agent:0
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      TZ: Etc/UTC
+      BL_CONFIG: /config/agent.yml
+      MYSQL_BACKUP_PASSWORD: ${MYSQL_BACKUP_PASSWORD}
+      BL_FREQUENT_KEY_ID: ${FORGEJO_DB_FREQUENT_KEY_ID}
+      BL_FREQUENT_KEY: ${FORGEJO_DB_FREQUENT_KEY}
+      BL_DAILY_KEY_ID: ${FORGEJO_DB_DAILY_KEY_ID}
+      BL_DAILY_KEY: ${FORGEJO_DB_DAILY_KEY}
+      BL_WEEKLY_KEY_ID: ${FORGEJO_DB_WEEKLY_KEY_ID}
+      BL_WEEKLY_KEY: ${FORGEJO_DB_WEEKLY_KEY}
+      BL_REPORT_TOKEN: ${FORGEJO_DB_REPORT_TOKEN}
+    volumes:
+      - ./backup-db/agent.yml:/config/agent.yml:ro
+      - backup-db-state:/state
+
+  # Nightly full backup (recipe): database + data dir; daily + weekly tiers.
+  backup:
+    image: ghcr.io/crzykidd/backup-ledger-agent:0
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      TZ: Etc/UTC
+      BL_CONFIG: /config/agent.yml
+      MYSQL_BACKUP_PASSWORD: ${MYSQL_BACKUP_PASSWORD}
+      BL_DAILY_KEY_ID: ${FORGEJO_DAILY_KEY_ID}
+      BL_DAILY_KEY: ${FORGEJO_DAILY_KEY}
+      BL_WEEKLY_KEY_ID: ${FORGEJO_WEEKLY_KEY_ID}
+      BL_WEEKLY_KEY: ${FORGEJO_WEEKLY_KEY}
+      BL_REPORT_TOKEN: ${FORGEJO_REPORT_TOKEN}
+    volumes:
+      - ./backup/agent.yml:/config/agent.yml:ro
+      - ./data:/source/data:ro
+      - backup-state:/state
+
+volumes:
+  db-data:
+  backup-db-state:
+  backup-state:

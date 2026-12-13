@@ -1,0 +1,40 @@
+# Forgejo on MySQL or MariaDB: a mysqldump/mariadb-dump plus the data directory.
+#
+# UNVERIFIED until prototype checks #7 and #8 (design §10): the read-only user's grants,
+# which dump client suits which server, the data-dir layout, the exclude list and the
+# restore notes below have not been proven. Check them, and a full restore, before
+# relying on this recipe.
+name: forgejo-mysql
+description: Forgejo with a MySQL or MariaDB database; a dump (read-only user) plus the data dir.
+params:
+  db_host: null            # required: the database service name or host
+  database: forgejo
+  db_user: null            # required: a read-only user (SELECT, SHOW VIEW, TRIGGER, EVENT)
+  password_env: null       # required: NAME of the env var holding the user's password
+  flavor: mysql            # mysql or mariadb: which dump client to use
+  data_path: /source/data  # read-only mount of Forgejo's data dir
+example_params:            # used only to validate this recipe in CI
+  db_host: db
+  db_user: backup_ro
+  password_env: MYSQL_BACKUP_PASSWORD
+sources:
+  - name: db
+    type: mysql
+    host: ${db_host}
+    database: ${database}
+    user: ${db_user}
+    password_env: ${password_env}
+    flavor: ${flavor}
+  - name: data
+    type: files
+    path: ${data_path}
+    exclude:
+      - "log/**"
+      - "queues/**"
+      - "indexers/**"
+      - "tmp/**"
+restore_notes: |
+  Unverified until prototype checks #7 and #8. Stop Forgejo. Create an empty database
+  "${database}" and load sources/db/*.sql with `mysql ${database} < <dump>.sql` (or
+  `mariadb`). Copy sources/data back over Forgejo's data directory and fix ownership to
+  the uid Forgejo runs as. Start Forgejo last.

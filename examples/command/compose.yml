@@ -1,0 +1,26 @@
+# A backup-ledger sidecar running an operator script (design §4.2.3).
+# Validate with: docker compose --env-file .env.example config --quiet
+services:
+  app:
+    image: example.com/app:latest
+    restart: unless-stopped
+
+  backup:
+    image: ghcr.io/crzykidd/backup-ledger-agent:0
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      TZ: Etc/UTC
+      BL_CONFIG: /config/agent.yml
+      APP_API_KEY: ${APP_API_KEY}          # the script sees this one...
+      BL_DAILY_KEY_ID: ${BL_DAILY_KEY_ID}  # ...and never these storage keys
+      BL_DAILY_KEY: ${BL_DAILY_KEY}
+      BL_WEEKLY_KEY_ID: ${BL_WEEKLY_KEY_ID}
+      BL_WEEKLY_KEY: ${BL_WEEKLY_KEY}
+    volumes:
+      - ./agent.yml:/config/agent.yml:ro
+      - ./scripts:/scripts:ro              # read-only: the agent warns if the script is writable
+      - backup-state:/state
+
+volumes:
+  backup-state:

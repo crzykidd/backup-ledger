@@ -1,0 +1,74 @@
+# Forgejo with two backup-ledger sidecars (design §4.10): an hourly database-only job
+# and a nightly full job. Each sidecar is one job with its own config, state volume,
+# write-only keys and report token. App and database services are minimal.
+# Validate with: docker compose --env-file .env.example config --quiet
+services:
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:11
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      FORGEJO__database__DB_TYPE: postgres
+      FORGEJO__database__HOST: db:5432
+      FORGEJO__database__NAME: forgejo
+      FORGEJO__database__USER: forgejo
+      FORGEJO__database__PASSWD: ${DB_PASSWORD}
+    volumes:
+      - ./data:/data
+
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: forgejo
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: forgejo
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    # One-time setup for the backup role (run as the database owner):
+    #   CREATE ROLE backup_ro LOGIN PASSWORD '<value of PG_BACKUP_PASSWORD>';
+    #   GRANT pg_read_all_data TO backup_ro;
+
+  # Hourly, database only: frequent + daily + weekly tiers.
+  backup-db:
+    image: ghcr.io/crzykidd/backup-ledger-agent:0
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      TZ: Etc/UTC
+      BL_CONFIG: /config/agent.yml
+      PG_BACKUP_PASSWORD: ${PG_BACKUP_PASSWORD}
+      BL_FREQUENT_KEY_ID: ${FORGEJO_DB_FREQUENT_KEY_ID}
+      BL_FREQUENT_KEY: ${FORGEJO_DB_FREQUENT_KEY}
+      BL_DAILY_KEY_ID: ${FORGEJO_DB_DAILY_KEY_ID}
+      BL_DAILY_KEY: ${FORGEJO_DB_DAILY_KEY}
+      BL_WEEKLY_KEY_ID: ${FORGEJO_DB_WEEKLY_KEY_ID}
+      BL_WEEKLY_KEY: ${FORGEJO_DB_WEEKLY_KEY}
+      BL_REPORT_TOKEN: ${FORGEJO_DB_REPORT_TOKEN}
+    volumes:
+      - ./backup-db/agent.yml:/config/agent.yml:ro
+      - backup-db-state:/state
+
+  # Nightly full backup (recipe): database + data dir; daily + weekly tiers.
+  backup:
+    image: ghcr.io/crzykidd/backup-ledger-agent:0
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      TZ: Etc/UTC
+      BL_CONFIG: /config/agent.yml
+      PG_BACKUP_PASSWORD: ${PG_BACKUP_PASSWORD}
+      BL_DAILY_KEY_ID: ${FORGEJO_DAILY_KEY_ID}
+      BL_DAILY_KEY: ${FORGEJO_DAILY_KEY}
+      BL_WEEKLY_KEY_ID: ${FORGEJO_WEEKLY_KEY_ID}
+      BL_WEEKLY_KEY: ${FORGEJO_WEEKLY_KEY}
+      BL_REPORT_TOKEN: ${FORGEJO_REPORT_TOKEN}
+    volumes:
+      - ./backup/agent.yml:/config/agent.yml:ro
+      - ./data:/source/data:ro
+      - backup-state:/state
+
+volumes:
+  db-data:
+  backup-db-state:
+  backup-state:

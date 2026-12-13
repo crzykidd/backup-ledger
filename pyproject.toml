@@ -1,0 +1,65 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "backup-ledger"
+dynamic = ["version"]
+description = "Off-site backups that stay safe when the backed-up host is compromised."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+  "pydantic>=2.7,<3",
+  "pyyaml>=6,<7",
+  "croniter>=2.0",
+  "boto3>=1.34",  # used by the upload step (build part 3)
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8",
+  "ruff>=0.6",
+]
+
+[project.scripts]
+backup-ledger-agent = "backup_ledger.agent.cli:main"
+
+# Source primitives register here; third-party packages can add their own.
+[project.entry-points."backup_ledger.sources"]
+postgres = "backup_ledger.agent.sources.postgres:PostgresPrimitive"
+mysql = "backup_ledger.agent.sources.mysql:MysqlPrimitive"
+sqlite = "backup_ledger.agent.sources.sqlite:SqlitePrimitive"
+files = "backup_ledger.agent.sources.files:FilesPrimitive"
+dir = "backup_ledger.agent.sources.dir:DirPrimitive"
+command = "backup_ledger.agent.sources.command:CommandPrimitive"
+
+[tool.hatch.version]
+# VERSION holds the bare semver and is the single source of truth.
+path = "VERSION"
+pattern = "(?P<version>\\d+\\.\\d+\\.\\d+\\S*)"
+
+[tool.hatch.build.targets.wheel]
+packages = ["backup_ledger"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"recipes" = "backup_ledger/_recipes"
+
+[tool.hatch.build.targets.sdist]
+include = ["backup_ledger", "recipes", "VERSION", "README.md", "LICENSE", "pyproject.toml"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "config_validation: validates every example agent.yml and every recipe (CI check 'Config validation')",
+]

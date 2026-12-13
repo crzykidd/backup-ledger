@@ -63,6 +63,20 @@ R2 and MinIO have recipes with their caveats.
 - [Decisions](docs/decisions.md) — why it's built this way, and what was rejected.
 - [Standards](standards.md) — the engineering standards this repo follows.
 
+## Development
+
+```sh
+pip install -e '.[dev]'
+ruff check . && ruff format --check .
+pytest
+backup-ledger-agent config validate --config examples/forgejo-postgres/backup/agent.yml
+backup-ledger-agent config show --config examples/forgejo-postgres/backup/agent.yml
+```
+
+The agent image builds with `docker build -f docker/agent.Dockerfile .`; `docker/smoke-test.sh
+<image>` checks it. In this build the agent can validate and show configs; the sources,
+run pipeline and scheduler arrive in the next build parts.
+
 ## What's New
 
 _No releases yet._
