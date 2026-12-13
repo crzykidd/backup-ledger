@@ -39,7 +39,8 @@ a prototype check (see [Prototype checks](#prototype-checks)) before code relies
   health endpoints any monitor can poll.
 - **Boring storage.** Any S3-compatible provider with object lock and lifecycle rules.
   Pruning is the provider's job.
-- **Restore is a documented, tested command**, not an afterthought.
+- **Restore is documented and tested**, not an afterthought: a manual procedure in 0.1
+  (§7.0), a `restore` command from 0.3.
 
 ### Non-goals
 
@@ -270,12 +271,15 @@ which app it belongs to.
 | Primitive | Purpose | Config fields | Examples it covers |
 |---|---|---|---|
 | `postgres` | `pg_dump` over the network as a **read-only role** (e.g. a role granted `pg_read_all_data`, PostgreSQL 14+) | `host`, `port` (5432), `database`, `user`, `password_env`, `pg_major` (client to use), `format` (`plain` default, or `custom`), `extra_args` | Forgejo, Gitea, Immich, Paperless, *arr apps on Postgres |
-| `mysql` | `mysqldump` / `mariadb-dump` over the network as a read-only user, `--single-transaction` | `host`, `port` (3306), `database`, `user`, `password_env`, `flavor` (`mysql` / `mariadb`), `extra_args` | Gitea and Nextcloud on MySQL/MariaDB |
+| `mysql` | `mysqldump` / `mariadb-dump` over the network as a read-only user, `--single-transaction` | `host`, `port` (3306), `database`, `user`, `password_env`, `flavor` (`mysql` / `mariadb`), `extra_args` | Forgejo (0.1 recipe), Gitea and Nextcloud on MySQL/MariaDB |
 | `sqlite` | online backup using the SQLite backup API from a mounted DB file | `path` (on a mount), `busy_timeout` | *arr apps (default DB), Gitea/Forgejo on SQLite, small apps |
 | `files` | tar a directory from a **read-only** mount | `path`, `exclude` (globs), `one_file_system` (true), `follow_symlinks` (false) | config folders, data dirs |
 | `dir` | ship files an app already produced | `path`, `include` (glob), `select` (`newest` default, or `new_since_last`), `min_age` (seconds the file must be unchanged, default 120) | HA backups, *arr scheduled backups |
 | `http` | call an app API to trigger a backup (API key from env), wait for a stable file in a mounted folder, then ship it like `dir` | `url`, `method`, `body`, `headers`, `api_key_env`, `api_key_header`, plus the `dir` fields for the folder to watch, `timeout` | *arr `POST /api/v3/command {"name":"Backup"}` (**Unverified**) |
 | `command` | run an operator-provided script mounted into the container; it writes into an output dir; on success the agent bundles that dir | `run`, `timeout`, `env`, `restore_notes` (§4.2.3) | anything the others don't cover |
+
+**In 0.1:** `postgres`, `mysql`, `sqlite`, `files`, `dir`, `command`. `http` lands in 0.3
+(§10).
 
 Primitive notes:
 
@@ -288,7 +292,7 @@ Primitive notes:
   `EVENT`; `--single-transaction` gives a consistent InnoDB snapshot without
   `LOCK TABLES`, and `--no-tablespaces` avoids needing `PROCESS`. The exact grant set,
   and which client (`mysqldump` vs `mariadb-dump`) works against which server versions,
-  are **Unverified** (prototype check 7).
+  are **Unverified** (prototype check 7, which gates the `v0.1.0` tag).
 - **`sqlite`:** the mount must allow the SQLite lock/WAL files; read-only mounts may not
   work with WAL databases (**Unverified** — prototype check 5).
 - **`files`:** live copy, no app quiesce. Good for config and append-mostly data (git
@@ -345,7 +349,8 @@ app-appropriate paths, excludes and settings, and takes a small set of `params`.
   code change.** Build phase: CI validates every file in `recipes/` against the config
   schema, expanded with its default params, alongside the `examples/` validation.
 
-Recipe file shape (illustrative; paths **Unverified**):
+Recipe file shape (illustrative; paths **Unverified**; Sonarr is a later recipe, not in
+0.1):
 
 ```yaml
 # recipes/sonarr.yml
@@ -365,7 +370,7 @@ restore_notes: |
   Stop Sonarr, restore db/ and config/ into the config dir, start Sonarr.
 ```
 
-Job usage, Sonarr:
+Job usage, Sonarr (once its recipe ships):
 
 ```yaml
 job: sonarr
@@ -394,11 +399,31 @@ overrides:
     exclude: ["log/**", "queues/**", "indexers/**", "tmp/**", "packages/**"]
 ```
 
-**Planned 0.1 recipes:** `forgejo-postgres`, `gitea-postgres`, `home-assistant`,
-`sonarr`, `radarr`. Every path, file name, exclude and app behaviour in them is
-**Unverified** until the prototype checks (4, 5, 6, 8) pass; the recipes ship only once
-their check is recorded in [decisions](decisions.md). When `http` lands (0.3), the
-*arr recipes may gain an API-triggered variant that ships the app's own backup zip.
+Job usage, Forgejo on MySQL/MariaDB (same data dir, different database source):
+
+```yaml
+job: forgejo
+schedule: "30 3 * * *"
+recipe: forgejo-mysql
+params:
+  db_host: db
+  database: forgejo
+  db_user: backup_ro
+  password_env: MYSQL_BACKUP_PASSWORD
+  flavor: mariadb                  # or mysql
+  data_path: /source/data
+```
+
+**0.1 recipes:** `forgejo-postgres` and `forgejo-mysql` only. Forgejo is the first
+supported app, on both of its production databases. Every path, file name, exclude and
+app behaviour in them is **Unverified** until prototype checks 7 and 8 pass, and both
+gate the `v0.1.0` tag (§10).
+
+**Later recipes** (Gitea, Home Assistant, Sonarr, Radarr, …) are **YAML-only additions in
+later minor releases** (0.1.x or 0.2.x), not tied to a phase. Each ships once its
+prototype check (4, 5, 6 or 8) is recorded in [decisions](decisions.md). When `http`
+lands (0.3), the *arr recipes may gain an API-triggered variant that ships the app's own
+backup zip.
 
 #### 4.2.3 The `command` source
 
@@ -696,7 +721,7 @@ ExecStart=/usr/bin/docker run --rm --network app_default \
 
 ### 4.10 Config format
 
-**Proposed — to confirm (decision 1):** one YAML file per agent, kept in git next to the
+**Confirmed (decision 1):** one YAML file per agent, kept in git next to the
 stack; **secrets only via environment variables**, referenced by name (`*_env` fields).
 The agent rejects a config that contains a literal secret in a field that takes an env
 name. Every field has an env override (`BL_…`) for env-only setups, but YAML is the
@@ -773,8 +798,9 @@ log:
   level: info
 ```
 
-Recipe-based job, Sonarr (the `encryption`, `destination` and `report` blocks are the
-same shape as above and are omitted from the next examples):
+Recipe-based job, Sonarr, once its recipe ships (a later YAML-only addition, not in
+0.1; §4.2.2). The `encryption`, `destination` and `report` blocks are the same shape as
+above and are omitted from the next examples:
 
 ```yaml
 job: sonarr
@@ -794,7 +820,8 @@ params:
       - backup-state:/state
 ```
 
-Home Assistant-like stack (`recipe: home-assistant` wraps this `dir` source):
+Home Assistant-like stack, using the `dir` primitive directly (a later
+`recipe: home-assistant` would wrap this source):
 
 ```yaml
 job: home-assistant
@@ -1052,7 +1079,7 @@ so the server can tell when a job's data last changed.
 
 ### 5.5 Error-string redaction
 
-**Proposed — to confirm (decision 7).** Reports carry no log tail, only a short `error`
+**Confirmed (decision 7).** Reports carry no log tail, only a short `error`
 string (at most 2 KiB). It's redacted **on the agent**, before the report is queued, so
 secrets never leave the host in a report. The same rules apply to `command` stderr and
 to the agent's own logs:
@@ -1336,7 +1363,52 @@ separate external HTTP monitor on `/health` covers "the server itself is down".
 
 ## 7. Operator tooling: restore and keys
 
-### 7.1 `restore` command
+### 7.0 Manual restore (0.1)
+
+0.1 ships no `restore` command (it lands in 0.3). Until then a restore is a short manual
+procedure using standard tools. Decrypt on the operator's workstation, never on the
+backed-up host or the server: the `age` identity never goes where the agent or server
+runs. The unpacked files then go to the target (or throwaway) stack.
+
+1. **Get the bundle.** Either copy a local bundle out of the agent's state volume
+   (`local.path`, default `/state/bundles`), or download an object from the bucket with a
+   short-lived read key the operator mints for this restore (B2: `listFiles` +
+   `readFiles`, restricted to the bucket and `<job>/`; [providers](providers.md)). Any S3
+   client works, e.g.:
+
+   ```sh
+   aws s3 cp --endpoint-url https://s3.us-west-004.backblazeb2.com \
+     s3://backups-example-weekly/forgejo/weekly/2026/12/20261214T033012Z-6f1c0a2b.tar.zst.age \
+     bundle.tar.zst.age
+   ```
+
+2. **Decrypt and unpack.**
+
+   ```sh
+   mkdir restore-out
+   age -d -i <identity> bundle.tar.zst.age | zstd -d | tar -x -C restore-out
+   # or: age -d -i <identity> bundle.tar.zst.age | tar --zstd -x -C restore-out
+   ```
+
+3. **Verify every file against `manifest.json`.** Paths in the manifest are relative to
+   the bundle root and each file's `sha256` is bare lowercase hex, so from inside
+   `restore-out`:
+
+   ```sh
+   cd restore-out
+   jq -r '.sources[].files[] | "\(.sha256)  \(.path)"' manifest.json | sha256sum -c --strict -
+   ```
+
+   Any `FAILED` line means the bundle is not to be trusted; try an older object.
+4. **Restore each source** with the §7.2 steps for its `type`, using the names in its
+   `meta` (database, root path, `pg_dump` version). For a recipe-based job, then follow
+   the recipe's `restore_notes`. Start the app last.
+
+This procedure is **tested as part of prototype check 8** (a restore of both the Postgres
+and the MySQL/MariaDB Forgejo variants) before `v0.1.0` is tagged. The 0.3 `restore`
+command automates exactly these steps.
+
+### 7.1 `restore` command (0.3)
 
 ```
 backup-ledger-agent restore \
@@ -1358,6 +1430,8 @@ backup-ledger-agent restore \
 
 ### 7.2 Per-source steps it prints
 
+The same steps are followed by hand in a 0.1 manual restore (§7.0).
+
 | Source | Printed steps (shape) |
 |---|---|
 | `postgres` (`plain`) | create an empty DB owned by the app role → `psql -v ON_ERROR_STOP=1 -d <db> -f <dump>.sql` → start the app |
@@ -1376,7 +1450,8 @@ The printed steps use the real names from the manifest (database, paths, version
 Quarterly per job, and after any agent major upgrade:
 
 1. Mint a short-lived read key; fetch the newest **weekly** object.
-2. Restore into a throwaway stack (fresh volumes, no production network access).
+2. Restore into a throwaway stack (fresh volumes, no production network access), with
+   the manual procedure (§7.0) in 0.1 and `restore` from 0.3.
 3. Check the app starts and the data is recent (a known record, a recent commit).
 4. Record the result with `backup-ledger-server restore-test record` (0.3); the job's
    health endpoint can warn when a test is overdue.
@@ -1446,7 +1521,7 @@ retention is set **per bucket**, so each tier is a bucket (§4.6).
 - **Lock mode:** governance on the `frequent` and `daily` buckets (a break-glass key
   with `bypassGovernance` can clean up a garbage flood from a compromised host),
   compliance on `weekly`/`long` (nothing can shorten it, including a compromised
-  provider account). **Proposed — to confirm.**
+  provider account). **Confirmed (decision 3).**
 
 ### A longer class (e.g. documents, 7 years)
 
@@ -1480,31 +1555,45 @@ prices at signup.
 
 ## 9. Open decisions
 
-Each is a proposed default for the maintainer to confirm or change, unless it's marked
-**confirmed**.
+The maintainer confirmed the proposed defaults on 2026-12-13, except decisions 6 and 11,
+which stay proposed and are decided in the 0.2 phase (they only affect the server).
 
-| # | Decision | Proposed default | Why |
+| # | Decision | Default | Why |
 |---|---|---|---|
-| 1 | YAML config + env secrets vs env-only | **YAML in git + secrets only via env** (`*_env` references); every field also has a `BL_…` env override | Source lists and excludes are structured and belong in review; secrets stay out of git. **Proposed — maintainer to confirm** |
-| 2 | One bucket per job vs one bucket with prefix-restricted keys | **One bucket per tier** (frequent / daily / weekly / long), **shared by all jobs**, with **per-job prefix-restricted write keys** (one per tier the job uses) and one list key per bucket for the server | Default lock is bucket-wide, so tiers must be buckets anyway. B2 prefix restriction limits `writeFiles` (and therefore hide) to the job's prefix, so one compromised host can't touch another job. Per-job buckets would multiply buckets and server keys for no extra isolation. **Proposed — maintainer to confirm** |
-| 3 | Retention numbers per class | **Service state:** `daily` 30 d (governance) + `weekly` 180 d (compliance). **Sub-daily jobs** (e.g. an hourly database job): add `frequent` 3 d (governance). **Documents / long-horizon data:** add `long` monthly, 7 y (compliance). **Config-only jobs** (tiny): same as service state | Covers "noticed a problem a few weeks late" and half a year of history at negligible cost; `frequent` keeps hourly copies only as long as they're useful (§8). **Proposed — maintainer to confirm** |
-| 4 | Local copy beyond the last N | **v0.1: last 3 encrypted bundles in the agent's state volume only.** Later (0.3): optional second destination `local_dir` (e.g. a NAS mount) with its own keep-N, still encrypted | The NAS copy is useful but is just another write target; keep 0.1 minimal. **Proposed — maintainer to confirm** |
-| 5 | Agent schedule default | **No default — `schedule` is required for the scheduler; one-shot needs none.** Examples use a nightly time (or hourly for the database-only job) and the default jitter | A silent default would collide with hypervisor backup windows; forcing a choice is safer. **Proposed — maintainer to confirm** |
-| 6 | Server auth in v1 | **No in-app auth in v1.** Read-only UI behind the reverse proxy's forward-auth or on the LAN; agent/monitor paths use their own tokens and bypass forward-auth; admin actions in `server.yml` + CLI. Later: local accounts, then OIDC | Removes users, sessions, password hashing, CSRF and roles from 0.2. Most homelabs already run forward-auth; a read-only UI has little to protect beyond metadata. **Proposed — to confirm** |
-| 7 | Error-string redaction (replaces log tails) | **No `log_tail` in reports.** A short `error` string (≤ 2 KiB), redacted on the agent per §5.5 (literal secret values; URL userinfo, bearer/Authorization, age secret keys, PEM, `KEY=`-style pairs; no file names), re-applied on the server; same rules for `command` stderr | Less data leaving the host, less to redact, smaller server. The agent's own logs stay local. **Proposed — to confirm** |
-| 8 | Extension mechanism | **Source primitives (code, entry-point registry) + recipes (YAML presets in `recipes/`) + the `command` source** | New apps need a recipe, not code; primitives stay few and reviewable; third parties can add primitives without forking. **Proposed — to confirm** |
-| 9 | `command` source contract | Per §4.2.3: scrubbed env (`BL_OUTPUT_DIR`, `BL_JOB`, `BL_RUN_ID` + listed `env:` only), success = exit 0 + non-empty output, process-group kill on timeout, non-root, non-dumpable agent, fixed toolbox, extend with `FROM backup-ledger-agent` | Covers the long tail without giving scripts the agent's credentials. **Proposed — to confirm** |
-| 10 | Skip-unchanged | **Reinstated** (reverses the earlier "removed"). `upload.skip_unchanged: true` by default: a run whose `content_hash` matches the last successful upload, with no tier due, uploads nothing and reports `unchanged`; `upload.max_upload_age` (default 24 h) forces an upload anyway. The skip is decided from local state only. The server verifies `unchanged` runs against the object they point to and flags `stale` when uploads stop (§6.3) | Sub-daily schedules make "every run uploads" costly and noisy; the server turns "no new object" into an explained, verified state instead of a gap. A false "changed" costs one upload; a false "unchanged" is bounded by `max_upload_age` and `stale`. **Proposed — to confirm** |
-| 11 | Report-token issuance | **Minted operator-side** (`backup-ledger token new`, later `keys create`); the server config holds only `job → token_sha256`; jobs self-register on first valid report | The server never sees a plaintext token, needs no admin UI to issue one, and the token stays bound to one job. **Proposed — to confirm** |
-| 12 | Tier ladder (was: run-tier gap handling) | **`frequent` (optional) / `daily` / `weekly` / `long` (optional)**, one bucket each (§4.6). Every upload goes to the finest tier; a periodic tier with no upload in its current day / ISO week / month is **due** and forces an upload, and the same ciphertext goes to the finest tier and every due tier. Generalises the earlier "week's first bundle goes to both `run` and `weekly`" rule; `run` is renamed `daily` | Frequent schedules don't multiply long-locked storage; every tier still gets an object every period, so verification stays one rule per tier. A nightly-only job needs just `daily` + `weekly`. **Proposed — to confirm** |
+| 1 | YAML config + env secrets vs env-only | **YAML in git + secrets only via env** (`*_env` references); every field also has a `BL_…` env override | Source lists and excludes are structured and belong in review; secrets stay out of git. **Confirmed by the maintainer (2026-12-13)** |
+| 2 | One bucket per job vs one bucket with prefix-restricted keys | **One bucket per tier** (frequent / daily / weekly / long), **shared by all jobs**, with **per-job prefix-restricted write keys** (one per tier the job uses) and one list key per bucket for the server | Default lock is bucket-wide, so tiers must be buckets anyway. B2 prefix restriction limits `writeFiles` (and therefore hide) to the job's prefix, so one compromised host can't touch another job. Per-job buckets would multiply buckets and server keys for no extra isolation. **Confirmed by the maintainer (2026-12-13)** |
+| 3 | Retention numbers per class | **Service state:** `daily` 30 d (governance) + `weekly` 180 d (compliance). **Sub-daily jobs** (e.g. an hourly database job): add `frequent` 3 d (governance). **Documents / long-horizon data:** add `long` monthly, 7 y (compliance). **Config-only jobs** (tiny): same as service state | Covers "noticed a problem a few weeks late" and half a year of history at negligible cost; `frequent` keeps hourly copies only as long as they're useful (§8). **Confirmed by the maintainer (2026-12-13)** |
+| 4 | Local copy beyond the last N | **v0.1: last 3 encrypted bundles in the agent's state volume only.** Later (0.3): optional second destination `local_dir` (e.g. a NAS mount) with its own keep-N, still encrypted | The NAS copy is useful but is just another write target; keep 0.1 minimal. **Confirmed by the maintainer (2026-12-13)** |
+| 5 | Agent schedule default | **No default — `schedule` is required for the scheduler; one-shot needs none.** Examples use a nightly time (or hourly for the database-only job) and the default jitter | A silent default would collide with hypervisor backup windows; forcing a choice is safer. **Confirmed by the maintainer (2026-12-13)** |
+| 6 | Server auth in v1 | **No in-app auth in v1.** Read-only UI behind the reverse proxy's forward-auth or on the LAN; agent/monitor paths use their own tokens and bypass forward-auth; admin actions in `server.yml` + CLI. Later: local accounts, then OIDC | Removes users, sessions, password hashing, CSRF and roles from 0.2. Most homelabs already run forward-auth; a read-only UI has little to protect beyond metadata. **Proposed — to confirm; decided in the 0.2 phase** |
+| 7 | Error-string redaction (replaces log tails) | **No `log_tail` in reports.** A short `error` string (≤ 2 KiB), redacted on the agent per §5.5 (literal secret values; URL userinfo, bearer/Authorization, age secret keys, PEM, `KEY=`-style pairs; no file names), re-applied on the server; same rules for `command` stderr | Less data leaving the host, less to redact, smaller server. The agent's own logs stay local. **Confirmed by the maintainer (2026-12-13)** |
+| 8 | Extension mechanism | **Source primitives (code, entry-point registry) + recipes (YAML presets in `recipes/`) + the `command` source** | New apps need a recipe, not code; primitives stay few and reviewable; third parties can add primitives without forking. **Confirmed by the maintainer (2026-12-13)** |
+| 9 | `command` source contract | Per §4.2.3: scrubbed env (`BL_OUTPUT_DIR`, `BL_JOB`, `BL_RUN_ID` + listed `env:` only), success = exit 0 + non-empty output, process-group kill on timeout, non-root, non-dumpable agent, fixed toolbox, extend with `FROM backup-ledger-agent` | Covers the long tail without giving scripts the agent's credentials. **Confirmed by the maintainer (2026-12-13)** |
+| 10 | Skip-unchanged | **Reinstated** (reverses the earlier "removed"). `upload.skip_unchanged: true` by default: a run whose `content_hash` matches the last successful upload, with no tier due, uploads nothing and reports `unchanged`; `upload.max_upload_age` (default 24 h) forces an upload anyway. The skip is decided from local state only. The server verifies `unchanged` runs against the object they point to and flags `stale` when uploads stop (§6.3) | Sub-daily schedules make "every run uploads" costly and noisy; the server turns "no new object" into an explained, verified state instead of a gap. A false "changed" costs one upload; a false "unchanged" is bounded by `max_upload_age` and `stale`. **Confirmed by the maintainer (2026-12-13)** |
+| 11 | Report-token issuance | **Minted operator-side** (`backup-ledger token new`, later `keys create`); the server config holds only `job → token_sha256`; jobs self-register on first valid report | The server never sees a plaintext token, needs no admin UI to issue one, and the token stays bound to one job. **Proposed — to confirm; decided in the 0.2 phase** |
+| 12 | Tier ladder (was: run-tier gap handling) | **`frequent` (optional) / `daily` / `weekly` / `long` (optional)**, one bucket each (§4.6). Every upload goes to the finest tier; a periodic tier with no upload in its current day / ISO week / month is **due** and forces an upload, and the same ciphertext goes to the finest tier and every due tier. Generalises the earlier "week's first bundle goes to both `run` and `weekly`" rule; `run` is renamed `daily` | Frequent schedules don't multiply long-locked storage; every tier still gets an object every period, so verification stays one rule per tier. A nightly-only job needs just `daily` + `weekly`. **Confirmed by the maintainer (2026-12-13)** |
 | 13 | One job per agent vs several jobs in one agent config | **One sidecar = one job = one schedule** for 0.1. To back up a database hourly and a file tree nightly, run two sidecars (§4.10 example). No per-source schedules. Several jobs (or schedules) per agent is deferred to "Later" (§10) | Keeps config, local state, `/healthz`, report token and write keys one-to-one with a job; a second sidecar costs little. **Confirmed by the maintainer (2026-12-13)** |
-| 14 | Interval-scaled scheduling | **`jitter`** default `min(10m, 10% of interval)`, rejected if ≥ interval; **grace** default `max(5m, 25% of interval)` + jitter, capped at 1 h, overridable per job in `server.yml`; a tick that fires while a run is still going is skipped and reported as an **`overlap`**, alert after 3 in a row; **hourly** is the finest supported schedule (§4.9) | Fixed 10 min jitter and 1 h grace don't fit an hourly job; overlaps must be visible rather than silently queued; sub-hourly full dumps belong to PITR tooling. **Proposed — to confirm** |
+| 14 | Interval-scaled scheduling | **`jitter`** default `min(10m, 10% of interval)`, rejected if ≥ interval; **grace** default `max(5m, 25% of interval)` + jitter, capped at 1 h, overridable per job in `server.yml`; a tick that fires while a run is still going is skipped and reported as an **`overlap`**, alert after 3 in a row; **hourly** is the finest supported schedule (§4.9) | Fixed 10 min jitter and 1 h grace don't fit an hourly job; overlaps must be visible rather than silently queued; sub-hourly full dumps belong to PITR tooling. **Confirmed by the maintainer (2026-12-13)** |
 
 ---
 
 ## 10. Roadmap and prototype checks
 
-### Prototype checks (before 0.1 code)
+### Prototype checks
+
+The 0.1 build runs **in parallel** with these checks (maintainer decision, 2026-12-13),
+gated as follows:
+
+- **Before the first real (non-test-bucket) upload by a 0.1 build:** #1 (write-only
+  key), #2 (lock + lifecycle), #9 (`command` isolation).
+- **Before the `v0.1.0` tag:** #1, #2, #9, plus #7 (`mysqldump` read-only user) and #8
+  (Forgejo recipe paths, including a restore of the Postgres and MySQL/MariaDB variants).
+- **Not gating 0.1:** #3 (server, 0.2); #4, #5, #6 (recipes for apps not in 0.1; the
+  `sqlite` primitive ships in 0.1, but no recipe depends on it until #5 passes); #10
+  (later); #11–13 (only affect how often skip-unchanged skips).
+
+If a check disproves something, the design and the code are fixed before the tag, and
+the result goes in [decisions](decisions.md).
 
 Run these by hand against a real B2 account (test buckets) and real app containers,
 with the exact key capabilities the design uses. Record results in
@@ -1535,12 +1624,15 @@ with the exact key capabilities the design uses. Record results in
    starts a backup; how to tell it finished; which folder the zip lands in
    (`Backups/manual`? `Backups/scheduled`?), its naming, and the apps' default
    scheduled-backup interval and retention. None of this is stated as fact until checked.
-7. **`mysqldump` / `mariadb-dump` with a read-only user**: the minimal grants for
-   `--single-transaction --no-tablespaces` (with triggers, views, events and routines),
-   and which client works against current MySQL and MariaDB servers.
-8. **Recipe paths for Forgejo and Gitea**: data-dir layout in the official images, which
-   subfolders are safe to exclude (logs, queues, indexers, tmp), and that a Postgres dump
-   + data dir restores into a working instance.
+7. **`mysqldump` / `mariadb-dump` with a read-only user** (gates `v0.1.0`): the minimal
+   grants for `--single-transaction --no-tablespaces` (with triggers, views, events and
+   routines), and which client works against current MySQL and MariaDB servers.
+8. **Forgejo recipe paths, on Postgres and on MySQL/MariaDB** (gates `v0.1.0`): data-dir
+   layout in the official image, which subfolders are safe to exclude (logs, queues,
+   indexers, tmp), and that each variant (`forgejo-postgres`: `pg_dump` + data dir;
+   `forgejo-mysql`: `mysqldump`/`mariadb-dump` + data dir) restores into a working
+   instance by following the manual restore procedure (§7.0). Repeat for Gitea before a
+   later `gitea-*` recipe ships.
 9. **`command` source isolation in the agent image**: from a test script, reading
    `/proc/1/environ`, `/proc/<agent pid>/environ` and `/proc/<agent pid>/mem` fails; the
    script's `env` shows only the allowed variables; a timeout kills grandchildren of the
@@ -1563,7 +1655,11 @@ with the exact key capabilities the design uses. Record results in
 
 | Version | Scope | First user |
 |---|---|---|
-| **0.1** | Agent: `postgres`, `sqlite`, `files`, `dir`, `command` sources; source registry (entry points); recipe loading and the 0.1 recipes (`forgejo-postgres`, `gitea-postgres`, `home-assistant`, `sonarr`, `radarr`); manifest + `content_hash`; **skip-unchanged** with `max_upload_age`; the **tier ladder** (`frequent` / `daily` / `weekly` / `long`) with due tiers; `age`; S3 `PutObject` (B2 reference); local keep-N; `/healthz` + `/status`; built-in scheduler (interval-scaled jitter, overlap recording) + `run --once`; report outbox (sends if `report.url` is set, server not required). CI per the code-checkin standard for the agent image, including recipe validation. | A Forgejo stack (Postgres + data dir, plus an hourly `forgejo-db` job), then *arr and Home Assistant sidecars |
+| **0.1** | Agent: `postgres`, `mysql`, `sqlite`, `files`, `dir`, `command` sources; source registry (entry points); recipe loading and the 0.1 recipes (`forgejo-postgres`, `forgejo-mysql`); manifest + `content_hash`; **skip-unchanged** with `max_upload_age`; the **tier ladder** (`frequent` / `daily` / `weekly` / `long`) with due tiers; `age`; S3 `PutObject` (B2 reference); local keep-N; `/healthz` + `/status`; built-in scheduler (interval-scaled jitter, overlap recording) + `run --once`; report outbox (sends if `report.url` is set, server not required). CI per the code-checkin standard for the agent image, including recipe validation. No `restore` command: restores follow the manual procedure (§7.0). | A Forgejo stack on Postgres (an hourly `forgejo-db` job plus a nightly full `forgejo` job); a Forgejo-on-MySQL test stack validates the `mysql` recipe |
 | **0.2** | Server: report API, self-registering jobs (`server.yml` token hashes), bucket verification with list-only keys, **accounting for `unchanged` runs** (verified-unchanged, inconsistency alert, `stale`, per-tier upload-interval checks), missed-run detection with interval-scaled grace and overlap alerts, read-only jobs/job/run pages (last change / last upload, collapsed `unchanged` history), run-history retention, `backup-ledger token new`, per-job + overall health endpoints, webhook + ntfy alerts. Server image + Alembic. | Same jobs, now reporting |
-| **0.3** | `http` and `mysql` sources; `restore` command (+ `--local`); the key helper (`backup-ledger keys create`, B2); optional `local_dir` second destination; restore-test tracking | Nextcloud/Gitea on MySQL, document stacks |
+| **0.3** | `http` source; `restore` command (+ `--local`); the key helper (`backup-ledger keys create`, B2); optional `local_dir` second destination; restore-test tracking | Apps that need `http` (e.g. *arr API-triggered backups), document stacks |
 | **Later** | Several jobs (or schedules) in one agent config (decision 13); local accounts, then OIDC; PVE/PBS notification webhooks so guest backups show in the same table; more provider recipes tested (S3, R2, MinIO) and in the key helper; server-side size-anomaly checks | — |
+
+**Recipes beyond Forgejo** (Gitea, Home Assistant, Sonarr, Radarr, and others) aren't
+tied to a phase. Each is a YAML-only addition in a later minor release (0.1.x or 0.2.x)
+and ships once its prototype check passes and is recorded in [decisions](decisions.md).

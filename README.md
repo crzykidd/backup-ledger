@@ -29,8 +29,10 @@ One repo, one Python package, **two images** on the same version:
 - **agent** — `ghcr.io/crzykidd/backup-ledger-agent`. One sidecar per service. Collects
   through a few **source primitives** (`postgres` and `mysql` dumps over the network,
   `sqlite` via the backup API, `files` from a read-only mount, `dir` for files an app
-  already produced, `http` to trigger an app's own backup), **recipes** that turn those
-  into one-line presets per app (Forgejo, Gitea, Home Assistant, Sonarr, Radarr, …), and
+  already produced, and later `http` to trigger an app's own backup), **recipes** that
+  turn those into one-line presets per app (the first supported app is **Forgejo**, on
+  Postgres and on MySQL/MariaDB; Gitea, Home Assistant, Sonarr, Radarr and others are
+  planned as later recipe-only additions), and
   a **`command` source** for anything else: an operator script run with a scrubbed
   environment that never sees the storage keys. Bundles everything with a
   `manifest.json`, encrypts with `age`, uploads with a plain S3 `PutObject` when the

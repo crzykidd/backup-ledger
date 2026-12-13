@@ -5,6 +5,66 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ---
 
+## 2026-12-13 — Build 0.1 in parallel with the prototype checks
+
+- **What.** Maintainer decision: the 0.1 build starts now instead of after the prototype
+  checks (design §10). Gates: **before the first real (non-test-bucket) upload** by a 0.1
+  build, checks #1 (write-only key), #2 (lock + lifecycle) and #9 (`command` isolation)
+  must pass; **before the `v0.1.0` tag**, those plus #7 (`mysqldump` read-only user) and
+  #8 (Forgejo recipe paths, with a restore of both the Postgres and MySQL/MariaDB
+  variants). #3 (server), #4–6 (apps not in 0.1), #10 (later) and #11–13 (skip rates
+  only) don't gate 0.1; the `sqlite` primitive ships but no recipe uses it until #5
+  passes. A check that disproves something is fixed in the design and code before the
+  tag, and its result is recorded here.
+- **Why.** The lock/lifecycle check (#2) takes days of watching a bucket; waiting on it
+  would stall the build for no gain on code that doesn't depend on its outcome.
+- **Risk accepted.** Rework if a check fails. Bounded by the gates: nothing touches a
+  real bucket before #1, #2 and #9 pass, and nothing is tagged before #7 and #8.
+- **Rejected:** "all prototype checks before 0.1 code" (the earlier plan), as above.
+
+## 2026-12-13 — No `restore` command in 0.1; a manual, tested procedure instead
+
+- **What.** The `restore` command stays in 0.3. 0.1 documents a manual restore (design
+  §7.0): get the bundle (local copy or a download with a short-lived read key),
+  `age -d | zstd -d | tar -x`, check every file against `manifest.json` with
+  `sha256sum -c`, then follow the per-source steps in §7.2. The 0.3 command automates
+  exactly these steps.
+- **Why.** Maintainer decision to keep 0.1 focused on making backups.
+- **Risk accepted.** Restores are manual until 0.3. **Mitigation:** the procedure is
+  tested as part of prototype check #8, for both Forgejo variants, before `v0.1.0` is
+  tagged.
+- **Also.** The manual verify step fixes one manifest detail: per-file `sha256` values
+  are bare lowercase hex (the `content_hash` keeps its `sha256:` prefix), so the
+  manifest feeds `sha256sum -c` directly.
+
+## 2026-12-13 — 0.1 scope: Forgejo first, `mysql` pulled into 0.1, other recipes deferred
+
+- **What.** The first supported app is Forgejo, on Postgres **and** MySQL/MariaDB. The
+  `mysql` primitive moves from 0.3 into 0.1. The 0.1 recipes are `forgejo-postgres` and
+  `forgejo-mysql` only. `gitea-postgres`, `home-assistant`, `sonarr` and `radarr` leave
+  0.1; recipes for other apps are YAML-only additions in later minor releases (0.1.x or
+  0.2.x), each shipping once its prototype check passes. `restore` stays in 0.3 and the
+  `long` tier stays in 0.1. First user: a Forgejo stack on Postgres (hourly
+  `forgejo-db` + nightly `forgejo`); a Forgejo-on-MySQL test stack validates the
+  `mysql` recipe.
+- **Why.** The first deployment is Forgejo. Supporting both of Forgejo's production
+  databases from the start makes the recipe system prove itself on two variants of one
+  app (same data dir, different database primitive) rather than on one.
+- **Rejected:** shipping five recipes in 0.1 whose paths are all Unverified; recipe
+  additions don't need code, so they can follow each check as it passes.
+
+## 2026-12-13 — Proposed defaults confirmed
+
+- **What.** The maintainer confirmed design §9 decisions 1, 2, 3, 4, 5, 7, 8, 9, 10, 12
+  and 14 as proposed (13 was already confirmed). Decisions 6 (server auth) and 11
+  (report-token issuance) stay proposed and are decided in the 0.2 phase. Lock modes
+  (governance on `frequent`/`daily`, compliance on `weekly`/`long`) are confirmed as
+  part of decision 3.
+- **Why.** Both open ones only affect the server, which is 0.2; nothing in 0.1 depends
+  on them.
+
+---
+
 ## 2026-12-13 — Skip-unchanged reinstated, with `max_upload_age`
 
 - **What.** Supersedes "Drop skip-unchanged; every scheduled run uploads" (below). Each
