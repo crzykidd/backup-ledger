@@ -84,8 +84,8 @@ flowchart LR
     weekly[("bucket: weekly tier<br/>default lock months<br/>lifecycle")]
   end
   subgraph srv["Server host"]
-    proxy["reverse proxy<br/>TLS + forward-auth (UI only)"]
-    server["server<br/>list-only keys<br/>token hashes<br/>SQLite (history only)"]
+    proxy["reverse proxy<br/>TLS"]
+    server["server<br/>local logins<br/>list-only keys (env)<br/>SQLite: history, users,<br/>token hashes"]
     proxy --> server
   end
   op(["Operator workstation<br/>age identity, restore key,<br/>admin key + key helper<br/>(offline)"])
@@ -111,7 +111,7 @@ flowchart LR
 | Agent | one sidecar per service, next to the app | **untrusted after compromise** | `age` recipient(s) (public), write-only key per tier, report token |
 | `command` script | inside the agent container, as the agent's user | as trusted as the operator who wrote it; untrusted output | only the env vars its source lists (§4.2.3) |
 | Provider | off-site | trusted to honour object lock | — |
-| Server | any host, behind a reverse proxy | trusted to report honestly, not trusted with data | list-only key per bucket, report-token hashes (both from its config/env) |
+| Server | any host, behind a reverse proxy | trusted to report honestly, not trusted with data | list-only key per bucket (env), report-token hashes and user password hashes (database) |
 | Operator | a person, on a trusted workstation | root of trust | `age` identity, an admin key (bucket setup, key helper), a restore (read) key — all offline |
 
 ### Flows
@@ -122,7 +122,8 @@ flowchart LR
 - **Control:** agent → server report (claim). Server → provider listing (evidence).
   Server → monitor (health) and → operator (alerts).
 - **Provisioning:** operator workstation → provider (key helper mints per-job write
-  keys) and → server config (report-token hash). Rare, manual, offline key.
+  keys); admin → server UI or CLI (creates the job, mints its report token, §5.2).
+  Rare, manual; the provider admin key stays offline.
 - **Pruning:** provider lifecycle rules only, bounded below by object lock.
 
 ---
@@ -135,7 +136,7 @@ backup-ledger/
 │   ├── common/        # config models, manifest + report schemas, API revision, redaction, version
 │   ├── agent/         # bundle, crypto (age), upload (S3), scheduler, outbox, healthz, restore, cli
 │   │   └── sources/   # primitive registry (entry-point group) + built-in primitives
-│   ├── ops/           # operator CLI: token new, keys create (workstation only)
+│   ├── ops/           # operator CLI: keys create (workstation only)
 │   └── server/        # app, config, db + migrations, verify, missed-run, alerts, health, ui templates
 ├── recipes/           # <app>.yml presets, validated against the schema in CI
 ├── docker/
@@ -294,7 +295,7 @@ Primitive notes:
   `EVENT`; `--single-transaction` gives a consistent InnoDB snapshot without
   `LOCK TABLES`, and `--no-tablespaces` avoids needing `PROCESS`. The exact grant set,
   and which client (`mysqldump` vs `mariadb-dump`) works against which server versions,
-  are **Unverified** (prototype check 7, which gates the `v0.1.0` tag).
+  are **Unverified** (prototype check 7, pending: §10).
 - **`sqlite`:** the mount must allow the SQLite lock/WAL files; read-only mounts may not
   work with WAL databases (**Unverified** — prototype check 5).
 - **`files`:** live copy, no app quiesce. Good for config and append-mostly data (git
@@ -418,8 +419,8 @@ params:
 
 **0.1 recipes:** `forgejo-postgres` and `forgejo-mysql` only. Forgejo is the first
 supported app, on both of its production databases. Every path, file name, exclude and
-app behaviour in them is **Unverified** until prototype checks 7 and 8 pass, and both
-gate the `v0.1.0` tag (§10).
+app behaviour in them is **Unverified** until prototype checks 7 and 8 pass (pending
+flags, not gates: §10).
 
 **Later recipes** (Gitea, Home Assistant, Sonarr, Radarr, …) are **YAML-only additions in
 later minor releases** (0.1.x or 0.2.x), not tied to a phase. Each ships once its
@@ -628,7 +629,8 @@ adds nothing here. The agent prunes only its own local copies, never anything re
 
 ### 4.8 `/healthz`
 
-The agent serves `GET /healthz` on `HEALTH_PORT` (default 8080):
+The agent serves `GET /healthz` on `health.port` (default 8080; `BL_HEALTH_PORT` also
+overrides it):
 
 - `200 ok` when the last run succeeded (`uploaded` or `unchanged`) and is younger than
   `health.max_age` (default 2 × the schedule interval, computed from the cron
@@ -640,6 +642,10 @@ The agent serves `GET /healthz` on `HEALTH_PORT` (default 8080):
   last upload, last error, consecutive overlaps and report-queue depth as JSON.
 
 This works with no server at all, so a plain HTTP monitor is enough for a minimal setup.
+
+`backup-ledger-agent healthcheck` (the image's `HEALTHCHECK`) GETs `/healthz` on
+localhost and exits 0 only on `200`. Its port is `health.port` when the config loads,
+else the `HEALTH_PORT` environment variable, else 8080.
 
 ### 4.9 Scheduling and deployment modes
 
@@ -675,6 +681,27 @@ Overlaps mean the schedule is tighter than the job takes to run.
 overlap and cost rules above assume runs that finish well inside an hour. For a
 recovery point of a few minutes, use the database's own continuous archiving / PITR
 tooling and ship its output with a `dir` source (§1 non-goals).
+
+**Process model.** The agent is PID 1 in its image (no `tini`, no wrapper; §4.2.3).
+
+- *State directory.* Lock, `state.json`, scheduler state, the report outbox, staging and
+  `dir` markers live under `BL_STATE_DIR` (default `/state`, a volume).
+- *`run --once`* runs one backup, then makes one immediate best-effort attempt to send
+  the queued reports (short timeout, never changes the result). It prints a one-line
+  summary and exits `0` for `uploaded`/`unchanged`, `1` for `failed`, `75` when another
+  run holds the lock, `2` for a config error.
+- *`serve`* marks the process non-dumpable, runs the key self-check (§4.11) in the
+  background and logs its warnings, serves `/healthz`, runs the scheduler and the report
+  sender.
+- *Reaping.* There is no `SIGCHLD` handler, because `subprocess` has to collect its own
+  children. While no run is active, a periodic pass peeks at waitable children and
+  reaps a PID only after it has been a zombie on two passes in a row, so only orphans
+  reparented to PID 1 are collected.
+- *Shutdown.* On `SIGTERM` or `SIGINT` the scheduler stops, a running backup gets up to
+  **30 s** to finish, then the process exits (code 0) anyway. The orchestrator's stop
+  timeout must be at least that long (Docker's default of 10 s is too short for a run in
+  flight; set `stop_grace_period: 35s`). An interrupted run is simply redone at the next
+  tick.
 
 Sidecar example (Forgejo-like stack; app and DB services elided):
 
@@ -955,6 +982,27 @@ recipe: forgejo-postgres
 Job names are key prefixes with a trailing slash (`forgejo/`, `forgejo-db/`), so the
 two jobs' write keys can't touch each other's objects.
 
+### 4.11 Key self-check
+
+`backup-ledger-agent keycheck` (also run in the background by `serve`, which logs the
+warnings) checks that each tier's write key really is write-only. For every configured
+tier, using that tier's own key, it makes four **read-type** calls and expects each to be
+refused: `ListObjectsV2` (prefix `<job>/`, one key), `GetObject` and `HeadObject` on
+`<job>/keycheck-nonexistent`, and `HeadBucket`. It never writes, deletes or uploads.
+
+- `403` / `AccessDenied` (and similar permission codes): **denied**, the wanted answer.
+- The call succeeds: **allowed**, a warning.
+- `GetObject` or `HeadObject` of the nonexistent key answers `404`/`NoSuchKey`:
+  **allowed**, a warning. A write-only key should get `403` before the store looks for
+  the key, so a `404` means the key was allowed to look.
+- Anything else (network error, `NoSuchBucket`, bad credentials, a missing environment
+  variable): **could not verify**, also a warning, so an empty result always means
+  "every call was denied".
+
+The command prints each warning and exits `3` if there were any, else prints
+`all write keys are write-only (N tiers, M calls denied)` and exits `0`. It is evidence
+about the key, not a substitute for the provider-side restriction (prototype check #1).
+
 ---
 
 ## 5. Report API
@@ -972,29 +1020,33 @@ reverse proxy.
 | `GET` | `/health/jobs/{job}` | health token (optional) | Per-job health |
 | `GET` | `/healthz` | none | Server liveness only |
 
-These paths use their own auth and must **bypass** the proxy's forward-auth (§6.1).
+These paths use their own auth: no session cookie, no CSRF token. If an operator puts
+forward-auth in front of the UI anyway, these paths must **bypass** it (§6.1).
 
 ### 5.2 Auth and token issuance
 
-**Proposed — to confirm.**
+**Confirmed by the maintainer (2026-12-13)** (decision 11).
 
-- Each job has **one report token**: 256 random bits, minted **on the operator's side**
-  by `backup-ledger token new --job <job>` (0.2) or as part of
-  `backup-ledger keys create` (§7.4, 0.3). The command prints the token (for the
-  sidecar's `.env`) and its SHA-256 hash (for the server config). No slow hash is needed
-  for a high-entropy token.
-- The **server only ever sees the hash**, in its config file (§6.1):
-  `jobs: {forgejo: {token_sha256: "…"}}`. It never generates, stores or displays a
-  plaintext token.
-- The token is **bound to one job**: the hash entry is keyed by job name, and a report
-  whose `job` doesn't match the token's job is rejected (`403`). A stolen token can only
-  write reports for its own job.
-- **Jobs self-register** on their first valid report: the server creates the job's
-  record (schedule, tiers, buckets) from that report. The config entry only says "a job
-  with this name and this token may report".
-- Rotation: mint a new token, replace the hash in the server config, reload the server
-  (`SIGHUP` or restart), update the sidecar's env.
-- `Authorization: Bearer <token>`.
+- Each job has **one active report token**: 256 random bits (`blr_` + 43 URL-safe
+  characters), minted **by the server** when an admin creates the job in the UI (Jobs →
+  New job) or with `backup-ledger-server token new --job <job>`. The token is shown
+  **once**, as a copy-ready `.env` line `BL_REPORT_TOKEN=…`; the server keeps only its
+  SHA-256, in the `job_tokens` table. No slow hash is needed for a high-entropy token,
+  and a hash grants nothing, so it may live in the database (list keys, alert secrets
+  and the health token still never do).
+- The token is **bound to one job**: a report whose `job` doesn't match the token's job
+  is rejected (`403`). A stolen token can only write reports for its own job. Lookup is
+  by SHA-256 with a constant-time compare.
+- **A job exists from the moment its token is minted.** Until the agent's first report
+  it shows as *awaiting first report*; the first valid report fills in its schedule,
+  tiers and buckets. A report with an unknown token is `401`.
+- Rotation: **Rotate token** in the UI (or `token new --job <job> --rotate`). The old
+  token stops working immediately; put the new one in the sidecar's env. Revoke without
+  replacement: `token revoke --job <job>`.
+- `Authorization: Bearer <token>`. Request bodies are capped at 256 KiB (`413`).
+- *Superseded (proposed default before 2026-12-13):* tokens minted on the operator's
+  workstation by `backup-ledger token new`, hashes in `server.yml` `jobs:`, jobs
+  self-registering on their first report.
 
 ### 5.3 Payload
 
@@ -1014,7 +1066,7 @@ These paths use their own auth and must **bypass** the proxy's forward-auth (§6
   "next_run_at": "2026-12-15T03:30:00Z",
   "tiers": ["daily", "weekly"],   // tiers the job is configured with
   "upload": {"skip_unchanged": true, "max_upload_age": "24h"},
-  "overlaps": [],                 // tick times skipped since the previous report (§4.9)
+  "overlaps": 0,                  // count of ticks skipped since the previous report (§4.9)
   "content_hash": "sha256:9a4e…", // of collected content (§4.3); null if it failed before hashing
   "sources": [
     {"name": "db", "type": "postgres", "status": "ok", "bytes": 48211933, "files": 1},
@@ -1057,6 +1109,11 @@ matches:
 
 (Other fields as above.) Every run that gets as far as hashing carries `content_hash`,
 so the server can tell when a job's data last changed.
+
+The server's schema lives in `backup_ledger/common/report_schema.py`. It ignores
+unknown fields (additive fields don't bump `api_revision`, §3) and, for forward
+compatibility, also accepts `overlaps` as a list of tick times (counted). A CI test
+feeds the agent's `build_report` output through it.
 
 ### 5.4 Semantics
 
@@ -1104,16 +1161,76 @@ endpoints. It's deliberately small in v1.
 
 ### 6.1 Access control and configuration
 
-- **No user accounts in v1.** No users, sessions, password hashing, CSRF or roles. The
-  web UI is **read-only** and is meant to sit **behind the reverse proxy's forward-auth**
-  (Authelia, Authentik, oauth2-proxy, …) **or** be reachable only on the LAN. This is
-  the server's access control; the docs and examples say so plainly. A read-only UI has
-  no state-changing browser requests, so there's nothing for CSRF to abuse.
-- Forward-auth covers the UI paths only. The agent and monitor paths (`/api/v1/*`,
-  `/health*`, `/healthz`) carry their own tokens and must bypass it; the examples show
-  this for Traefik and Caddy.
-- **Admin actions are a config file and a CLI**, not UI buttons. `server.yml` (mounted
-  read-only, reloaded on `SIGHUP` or restart) holds:
+**Confirmed by the maintainer (2026-12-13)** (decision 6): the server has **local user
+accounts in v1**. Forward-auth is no longer the access control (an operator may still
+put a proxy or forward-auth in front; the report and health paths must then bypass it).
+
+**First-run setup.** While no user exists:
+
+- The server generates a 256-bit one-time **setup token**, writes it to
+  `/data/setup-token` (mode 600) and logs one line: `first-run setup: open
+  <BL_BASE_URL>/setup and paste the token from /data/setup-token`. The token itself is
+  never logged. A new token is written on each start until setup is done.
+- `/setup` needs the token, a username, a password and its confirmation. It creates the
+  first **admin**, deletes the token file and returns `404` from then on. Every other UI
+  path redirects to `/setup` meanwhile. The token is what defeats the "first visitor
+  becomes admin" race: reaching the page isn't enough, you need a file only the
+  server's user can read.
+- Alternatives: `BL_ADMIN_USER` + `BL_ADMIN_PASSWORD_FILE` (a file path; a password in
+  env is refused) create the admin on start, only when no user exists; or the CLI
+  `backup-ledger-server user create --admin <name>` (prompts for the password).
+
+**Passwords.** Argon2id (`argon2-cffi`) with explicit parameters (t=3, m=64 MiB, p=4),
+rehashed on login when the parameters change. Unicode NFKC before hashing and checks.
+Policy: 12-1024 characters; not equal to or containing the username; not in a bundled
+list of the 10,000 most common passwords (also with trailing digits or symbols
+stripped). No `zxcvbn`.
+
+**Login.** Unknown and disabled users are verified against a dummy hash, so timing
+doesn't reveal which usernames exist; the error is always "invalid username or
+password". Failures are counted in `login_attempts` per username **and** per client IP
+(the real IP is taken from `X-Forwarded-For` only when the peer is in
+`BL_TRUSTED_PROXIES`). Five failures in 15 minutes lock that key for 15 minutes,
+doubling with each further lockout up to 24 h; a day without failures resets the
+ladder. Lockouts are audited.
+
+**Sessions.** Server-side rows in `sessions`; the 256-bit session ID lives only in the
+cookie and the database stores its SHA-256. Cookie `__Host-bl_session`: `Secure`,
+`HttpOnly`, `SameSite=Strict`, `Path=/`, no `Domain`. Idle timeout 12 h, absolute 7
+days. A new session is issued on login, on setup and after a password change; logout
+deletes it; a password change, role change, disable or forced password change revokes
+all of that user's sessions, and an admin can revoke them explicitly.
+`BL_INSECURE_COOKIES=true` (development over plain HTTP only, logged as a warning)
+drops `Secure`, which also means dropping the `__Host-` prefix (`bl_session`).
+
+**CSRF and headers.** Every state change is a `POST` with a per-session CSRF token (a
+double-submit cookie before login), and its `Origin` (or `Referer`) must match
+`BL_BASE_URL`; a request with neither is refused. No state changes on `GET`. Every
+response carries `Content-Security-Policy: default-src 'self'; frame-ancestors 'none';
+form-action 'self'; base-uri 'none'` (no inline script or style anywhere),
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, HSTS over HTTPS, and
+`Cache-Control: no-store` on pages.
+
+**Roles.** `admin` (users, jobs, tokens) and `viewer` (read-only). Admins create,
+disable, delete and change the role of users and can force a password change (new
+users must change their initial password at first login). The last active admin can't
+be deleted, disabled or demoted.
+
+**Audit log** (`audit_log`): login success and failure, lockouts, setup and bootstrap,
+user changes, token mint/rotate/revoke and job changes, with actor, client IP and time.
+Never passwords, session IDs or tokens.
+
+**API paths.** `/api/v1/*` (bearer report token), `/health*` (optional health token)
+and `/healthz` (open) use no session and no CSRF.
+
+**Settings from env:** `BL_DATA_DIR` (default `/data`), `BL_SERVER_CONFIG` (default
+`/config/server.yml`, optional), `BL_BASE_URL`, `BL_TRUSTED_PROXIES` (IPs or CIDRs),
+`BL_INSECURE_COOKIES`, `BL_ADMIN_USER`, `BL_ADMIN_PASSWORD_FILE`. The server refuses to
+start if an `age` identity appears in its config or environment.
+
+**`server.yml`** (mounted read-only, read on start) holds everything that is either a
+secret reference or infrastructure. Token hashes are no longer here; a leftover
+`token_sha256` line is an error that says how to mint a token instead.
 
 ```yaml
 buckets:                          # list-only keys, secrets from env
@@ -1138,15 +1255,11 @@ defaults:
 history:                          # server-side run-history retention (§6.7)
   unchanged_days: 90              # unchanged runs
   keep_days: 730                  # uploaded and failed runs, alert events
-jobs:                             # who may report; jobs self-register on first report
-  forgejo:
-    token_sha256: "3b1f…"
+jobs:                             # optional per-job overrides; jobs are created in the UI/CLI
   forgejo-db:
-    token_sha256: "71d2…"
-    grace: 15m                    # optional override of the default missed-run grace (§6.4)
+    grace: 15m                    # override of the default missed-run grace (§6.4)
   sonarr:
-    token_sha256: "9c0a…"
-    schedule_override: "0 4 * * *"   # optional, e.g. before the first report
+    schedule_override: "0 4 * * *"   # e.g. before the first report
     enabled: true
 alerts:
   - type: ntfy
@@ -1159,26 +1272,35 @@ health:
   token_env: BL_HEALTH_TOKEN         # optional, §6.5
 ```
 
-- Rotate a token: edit its hash and reload (§5.2). Override a schedule: edit
-  `schedule_override`. Test alerts: `backup-ledger-server alerts test`. Record a restore
-  test (0.3): `backup-ledger-server restore-test record --job <job>`.
-- Later: local accounts, then OIDC (§10).
+- **CLI** (`backup-ledger-server`): `serve`, `db upgrade`, `db check`,
+  `token new --job <job> [--rotate]`, `token revoke --job <job>`,
+  `user create [--admin] <name>`, `user reset-password <name>`, `version`. Later:
+  `alerts test`, `restore-test record --job <job>` (0.3).
+- Later: a TOTP second factor, then OIDC (§10).
+- *Superseded (proposed default before 2026-12-13):* no accounts, a read-only UI behind
+  forward-auth or on the LAN, admin actions only in `server.yml` + CLI.
 
 ### 6.2 UI pages
 
-All read-only.
+Server-rendered HTML, one small stylesheet, no JavaScript. Viewers see the status pages;
+admins also see the admin pages.
 
-| Page | Shows |
-|---|---|
-| **Jobs** (home) | One row per job: name, status badge (§6.3), **last run** result (`uploaded` / `unchanged` / `failed` / `missed`) and time, **last change** (time of the last upload whose `content_hash` differed from the one before), **last upload**, newest object size, next due, **verified** (✓ / ✗ / pending, with age), last error, overlaps if any |
-| **Job detail** | Config summary from the latest report (recipe, sources, schedule, tiers, `skip_unchanged`, effective `max_upload_age`), run history (paged), verification history per tier, health endpoint URL |
-| **Run detail** | Timeline, per-source status and sizes, `content_hash`, object keys per tier (or, for `unchanged`, the upload it matches, with a link), agent version, redacted error |
+| Page | Who | Shows |
+|---|---|---|
+| **Setup** (`/setup`) | first run only | Setup token, first admin's username and password; `404` afterwards |
+| **Login** (`/login`) | anyone | Username and password; generic error; lockout message |
+| **Change password** | every user | Current + new password; forced after an admin reset or for new users |
+| **Jobs** (home) | all | One row per job: name, status badge (§6.3) or *awaiting first report*, **last run** result (`uploaded` / `unchanged` / `failed` / `missed`) and time, **last change** (time of the last upload whose `content_hash` differed from the one before), **last upload**, newest object size, next due, **verified** (✓ / ✗ / pending, with age), last error, overlaps if any. Admins: **New job**, **Rotate token**, **Disable / Enable**, **Delete** (typed confirmation; deletes the job's history, never storage) |
+| **New job** / **token shown once** | admin | Job name (same rules as the agent's `job`); the minted token as `BL_REPORT_TOKEN=…`, shown once |
+| **Job detail** | all | Config summary from the latest report (recipe, sources, schedule, tiers, `skip_unchanged`, effective `max_upload_age`), run history (paged), verification history per tier, health endpoint URL |
+| **Run detail** | all | Timeline, per-source status and sizes, `content_hash`, object keys per tier (or, for `unchanged`, the upload it matches, with a link), agent version, redacted error |
+| **Buckets** | all | Endpoint, bucket, list-key id (secret never shown), last listing time/result |
+| **Alerts** | all | Configured channels (secrets never shown), recent alert events |
+| **Users** | admin | Users, roles, state, last login; create, change role, disable/enable, force password change, revoke sessions, delete |
 
 Run history collapses consecutive `unchanged` runs into one row ("unchanged × 23,
 01:00–23:00, verified against run 6f1c2c8e"), so an hourly job stays readable: a day
 of an idle hourly job reads as one upload row and one collapsed row.
-| **Buckets** | Endpoint, bucket, list-key id (secret never shown), last listing time/result |
-| **Alerts** | Configured channels (secrets never shown), recent alert events |
 
 ### 6.3 Bucket verification and job status
 
@@ -1307,32 +1429,51 @@ inconsistency/tamper > `not verified` > `stale` > `missed` > `failed` > overlaps
 
 ### 6.7 SQLite schema sketch
 
-The database holds history and derived state only; no secrets (list keys, token hashes
-and alert secrets live in `server.yml` and env).
+The database (`/data/backup-ledger.db`, SQLite with WAL, `foreign_keys=ON` and a busy
+timeout) holds history, derived state, accounts and **hashes**: report-token SHA-256s,
+session-ID SHA-256s and Argon2id password hashes. It holds no usable secret: list keys,
+alert secrets and the health token live only in env (named from `server.yml`), and no
+plaintext password, session ID or token is ever stored. Models:
+`backup_ledger/server/models.py`; timestamps are UTC.
 
 ```
-jobs(id, slug UNIQUE, enabled, schedule, timezone, grace_s, recipe,
-     skip_unchanged, max_upload_age_s, first_seen_at, last_report_at,
-     last_upload_run_pk, last_change_run_pk, consecutive_overlaps, status)
+jobs(id, slug UNIQUE, enabled, created_at, created_by, schedule, timezone, grace_s,
+     recipe, host, agent_version, api_revision, skip_unchanged, max_upload_age_s,
+     next_run_at, first_seen_at, last_report_at, last_final_report_at, last_run_pk,
+     last_upload_run_pk, last_change_run_pk, consecutive_overlaps,
+     status, status_detail, status_changed_at)       -- first_seen_at NULL = awaiting first report
 job_tiers(id, job_id, tier, bucket, expected_interval_s, is_finest)
 runs(id, job_id, run_id UNIQUE(job_id, run_id), status, host, agent_version,
-     api_revision, started_at, ended_at, next_run_at, bytes, content_hash,
-     unchanged_since_run_pk, unchanged_since_run_id, verify_status, verify_detail,
-     error, received_at)
-run_uploads(id, run_pk, tier, bucket, object_key, etag, bytes)
+     api_revision, recipe, started_at, ended_at, next_run_at, bytes, content_hash,
+     overlaps, unchanged_since_run_pk, unchanged_since_run_id,
+     unchanged_since_uploaded_at, unchanged_since_bytes, verify_status, verify_detail,
+     verified_at, error, received_at, updated_at)
+run_uploads(id, run_pk, tier, bucket, object_key, etag, bytes, is_reference)
 run_sources(id, run_pk, name, type, status, bytes, files)   -- uploaded/failed runs only
-run_overlaps(id, job_id, tick_at, reported_in_run_pk)
+run_overlaps(id, job_id, tick_at, reported_in_run_pk)       -- only if an agent sends tick times
 verifications(id, job_id, tier, checked_at, newest_key, newest_bytes, newest_at,
               matched_run_pk, hide_markers, unknown_objects, status, detail)
 bucket_checks(id, bucket, checked_at, status, detail)
 alert_events(id, job_id, kind, state, sent_at, channel, detail)
 restore_tests(id, job_id, tested_at, result, note)          -- 0.3
+job_tokens(id, job_id, token_sha256 UNIQUE, created_at, created_by, revoked_at,
+           last_used_at)                            -- one row with revoked_at NULL per job
+users(id, username UNIQUE, password_hash, role, disabled, must_change_password,
+      created_at, password_changed_at, last_login_at)
+sessions(id, id_sha256 UNIQUE, user_id, csrf_token, created_at, last_seen_at, ip)
+login_attempts(id, kind, key, failures, window_started_at, last_failure_at, lockouts,
+               locked_until)                        -- UNIQUE(kind, key); kind = user | ip
+audit_log(id, at, actor, ip, action, target, detail)
 ```
 
 - `unchanged_since_run_pk` points at the run whose objects an `unchanged` run was
-  verified against; `unchanged_since_run_id` keeps the agent's run id when that run was
-  never reported. `last_change_run_pk` is the newest `uploaded` run whose `content_hash`
-  differs from the previous upload's; it drives "last change" in the UI.
+  verified against; `unchanged_since_run_id`, `_uploaded_at` and `_bytes` keep what the
+  agent said, for when that run was never reported. The objects an `unchanged` run
+  points at are `run_uploads` rows with `is_reference = true`. `last_change_run_pk` is
+  the newest `uploaded` run whose `content_hash` differs from the previous upload's; it
+  drives "last change" in the UI.
+- `runs.overlaps` is the reported count; `jobs.consecutive_overlaps` is the count from
+  the latest final report.
 - **Row growth.** An hourly job writes about 8,760 runs a year. `unchanged` runs store
   no `run_sources` rows. **Run-history retention** (`history:` in `server.yml`):
   `unchanged` runs are kept `unchanged_days` (default 90), `uploaded` and `failed` runs
@@ -1356,8 +1497,16 @@ separate external HTTP monitor on `/health` covers "the server itself is down".
 
 - One container, one volume (`/data`: SQLite), plus `server.yml` mounted read-only.
   Listens on HTTP 8080, meant to sit **behind a reverse proxy** (Traefik, Caddy, nginx)
-  that does TLS and forward-auth for the UI. `BL_TRUSTED_PROXIES` sets which proxy
-  addresses may supply `X-Forwarded-*`.
+  that does TLS; the UI's access control is the server's own logins (§6.1).
+  `BL_TRUSTED_PROXIES` sets which proxy addresses may supply `X-Forwarded-For` and
+  `X-Forwarded-Proto`; `BL_BASE_URL` is the public URL (used for Origin checks and the
+  setup message).
+- `ghcr.io/crzykidd/backup-ledger-server`: Python 3.12 slim, non-root uid 10002, `/data`
+  volume, `ENTRYPOINT ["backup-ledger-server"]`, `CMD ["serve"]`, `HEALTHCHECK` on
+  `/healthz`. Migrations run on every start (and with `db upgrade`). `serve` uses
+  **waitress**, single process with threads: the in-process verification queue and
+  background loops need one process, SQLite has one writer anyway, and waitress is pure
+  Python with no fork model to tune.
 - Needs outbound HTTPS to the storage endpoint(s) and to alert targets; inbound only from
   agents, browsers (through the proxy) and monitors.
 
@@ -1406,8 +1555,9 @@ runs. The unpacked files then go to the target (or throwaway) stack.
    `meta` (database, root path, `pg_dump` version). For a recipe-based job, then follow
    the recipe's `restore_notes`. Start the app last.
 
-This procedure is **tested as part of prototype check 8** (a restore of both the Postgres
-and the MySQL/MariaDB Forgejo variants) before `v0.1.0` is tagged. The 0.3 `restore`
+This procedure is exercised end to end by the agent's Docker e2e test (a real bundle,
+`age`, `zstd`, the manifest check and a restore into a fresh Postgres), and by prototype
+check 8 (a restore of both the Postgres and the MySQL/MariaDB Forgejo variants). The 0.3 `restore`
 command automates exactly these steps.
 
 ### 7.1 `restore` command (0.3)
@@ -1483,12 +1633,11 @@ added only when the job uses them, and the helper refuses a set without `daily` 
   `<job>/`, with exactly the write-only capability set (B2: `writeFiles` only). It
   refuses to create anything broader, and never creates list, read, delete or
   `writeFileRetentions` capabilities for an agent.
-- Mints the report token (§5.2).
 - Prints an `.env` block for the sidecar with one key pair per requested tier
   (`BL_FREQUENT_KEY_ID`/`BL_FREQUENT_KEY`, `BL_DAILY_KEY_ID`/`BL_DAILY_KEY`,
-  `BL_WEEKLY_KEY_ID`/`BL_WEEKLY_KEY`, `BL_LONG_KEY_ID`/`BL_LONG_KEY`) and
-  `BL_REPORT_TOKEN`, plus the one-line `server.yml` entry with the token hash. It stores
-  nothing itself.
+  `BL_WEEKLY_KEY_ID`/`BL_WEEKLY_KEY`, `BL_LONG_KEY_ID`/`BL_LONG_KEY`). It stores nothing
+  itself. The report token is not part of it: it's minted on the server (UI or
+  `backup-ledger-server token new`, §5.2) and added as `BL_REPORT_TOKEN`.
 - `backup-ledger keys revoke --job <job>` deletes that job's write keys (break-glass,
   [threat model](threat-model.md)).
 - **B2 first** (0.3). Other providers follow the manual recipes in
@@ -1557,8 +1706,9 @@ prices at signup.
 
 ## 9. Open decisions
 
-The maintainer confirmed the proposed defaults on 2026-12-13, except decisions 6 and 11,
-which stay proposed and are decided in the 0.2 phase (they only affect the server).
+The maintainer confirmed the proposed defaults on 2026-12-13. Decisions 6 and 11 were
+decided at the start of the 0.2 phase (also 2026-12-13): both changed from their
+proposed defaults, which are noted as superseded.
 
 | # | Decision | Default | Why |
 |---|---|---|---|
@@ -1567,12 +1717,12 @@ which stay proposed and are decided in the 0.2 phase (they only affect the serve
 | 3 | Retention numbers per class | **Service state:** `daily` 30 d (governance) + `weekly` 180 d (compliance). **Sub-daily jobs** (e.g. an hourly database job): add `frequent` 3 d (governance). **Documents / long-horizon data:** add `long` monthly, 7 y (compliance). **Config-only jobs** (tiny): same as service state | Covers "noticed a problem a few weeks late" and half a year of history at negligible cost; `frequent` keeps hourly copies only as long as they're useful (§8). **Confirmed by the maintainer (2026-12-13)** |
 | 4 | Local copy beyond the last N | **v0.1: last 3 encrypted bundles in the agent's state volume only.** Later (0.3): optional second destination `local_dir` (e.g. a NAS mount) with its own keep-N, still encrypted | The NAS copy is useful but is just another write target; keep 0.1 minimal. **Confirmed by the maintainer (2026-12-13)** |
 | 5 | Agent schedule default | **No default — `schedule` is required for the scheduler; one-shot needs none.** Examples use a nightly time (or hourly for the database-only job) and the default jitter | A silent default would collide with hypervisor backup windows; forcing a choice is safer. **Confirmed by the maintainer (2026-12-13)** |
-| 6 | Server auth in v1 | **No in-app auth in v1.** Read-only UI behind the reverse proxy's forward-auth or on the LAN; agent/monitor paths use their own tokens and bypass forward-auth; admin actions in `server.yml` + CLI. Later: local accounts, then OIDC | Removes users, sessions, password hashing, CSRF and roles from 0.2. Most homelabs already run forward-auth; a read-only UI has little to protect beyond metadata. **Proposed — to confirm; decided in the 0.2 phase** |
+| 6 | Server auth in v1 | **Local user accounts in v1** with a hardened first-run setup (one-time setup token in `/data/setup-token`), Argon2id passwords, rate-limited login, server-side sessions, CSRF + Origin checks, strict security headers, `admin`/`viewer` roles and an audit log (§6.1). Agent and monitor paths keep their own tokens. Later: TOTP, then OIDC. *Superseded default: no in-app auth, a read-only UI behind forward-auth or on the LAN, admin actions in `server.yml` + CLI* | The server now has admin actions in the UI (jobs, tokens, users), which need real access control; relying on every operator's forward-auth being correct was the weakest link, and a LAN-only UI is still reachable by anything on the LAN. **Confirmed by the maintainer (2026-12-13)** |
 | 7 | Error-string redaction (replaces log tails) | **No `log_tail` in reports.** A short `error` string (≤ 2 KiB), redacted on the agent per §5.5 (literal secret values; URL userinfo, bearer/Authorization, age secret keys, PEM, `KEY=`-style pairs; no file names), re-applied on the server; same rules for `command` stderr | Less data leaving the host, less to redact, smaller server. The agent's own logs stay local. **Confirmed by the maintainer (2026-12-13)** |
 | 8 | Extension mechanism | **Source primitives (code, entry-point registry) + recipes (YAML presets in `recipes/`) + the `command` source** | New apps need a recipe, not code; primitives stay few and reviewable; third parties can add primitives without forking. **Confirmed by the maintainer (2026-12-13)** |
 | 9 | `command` source contract | Per §4.2.3: scrubbed env (`BL_OUTPUT_DIR`, `BL_JOB`, `BL_RUN_ID` + listed `env:` only), success = exit 0 + non-empty output, process-group kill on timeout, non-root, non-dumpable agent, fixed toolbox, extend with `FROM backup-ledger-agent` | Covers the long tail without giving scripts the agent's credentials. **Confirmed by the maintainer (2026-12-13)** |
 | 10 | Skip-unchanged | **Reinstated** (reverses the earlier "removed"). `upload.skip_unchanged: true` by default: a run whose `content_hash` matches the last successful upload, with no tier due, uploads nothing and reports `unchanged`; `upload.max_upload_age` (default 24 h) forces an upload anyway. The skip is decided from local state only. The server verifies `unchanged` runs against the object they point to and flags `stale` when uploads stop (§6.3) | Sub-daily schedules make "every run uploads" costly and noisy; the server turns "no new object" into an explained, verified state instead of a gap. A false "changed" costs one upload; a false "unchanged" is bounded by `max_upload_age` and `stale`. **Confirmed by the maintainer (2026-12-13)** |
-| 11 | Report-token issuance | **Minted operator-side** (`backup-ledger token new`, later `keys create`); the server config holds only `job → token_sha256`; jobs self-register on first valid report | The server never sees a plaintext token, needs no admin UI to issue one, and the token stays bound to one job. **Proposed — to confirm; decided in the 0.2 phase** |
+| 11 | Report-token issuance | **An admin creates the job and mints its token in the UI** (or `backup-ledger-server token new --job <job>`); the token is shown once, only its SHA-256 is stored, in the database; one active token per job, bound to that job; rotation invalidates the old token immediately. A job exists from minting and shows *awaiting first report* until the agent reports (§5.2). `server.yml` `jobs:` entries are optional overrides only. *Superseded default: minted operator-side by `backup-ledger token new`, hashes in `server.yml`, jobs self-register on first report* | With an admin UI, minting where the hash is stored is simpler and rotation needs no config edit or reload. The server briefly sees the plaintext at minting, which grants nothing it doesn't already have: a compromised server can already fake any status. A hash in the database grants nothing. **Confirmed by the maintainer (2026-12-13)** |
 | 12 | Tier ladder (was: run-tier gap handling) | **`frequent` (optional) / `daily` / `weekly` / `long` (optional)**, one bucket each (§4.6). Every upload goes to the finest tier; a periodic tier with no upload in its current day / ISO week / month is **due** and forces an upload, and the same ciphertext goes to the finest tier and every due tier. Generalises the earlier "week's first bundle goes to both `run` and `weekly`" rule; `run` is renamed `daily` | Frequent schedules don't multiply long-locked storage; every tier still gets an object every period, so verification stays one rule per tier. A nightly-only job needs just `daily` + `weekly`. **Confirmed by the maintainer (2026-12-13)** |
 | 13 | One job per agent vs several jobs in one agent config | **One sidecar = one job = one schedule** for 0.1. To back up a database hourly and a file tree nightly, run two sidecars (§4.10 example). No per-source schedules. Several jobs (or schedules) per agent is deferred to "Later" (§10) | Keeps config, local state, `/healthz`, report token and write keys one-to-one with a job; a second sidecar costs little. **Confirmed by the maintainer (2026-12-13)** |
 | 14 | Interval-scaled scheduling | **`jitter`** default `min(10m, 10% of interval)`, rejected if ≥ interval; **grace** default `max(5m, 25% of interval)` + jitter, capped at 1 h, overridable per job in `server.yml`; a tick that fires while a run is still going is skipped and reported as an **`overlap`**, alert after 3 in a row; **hourly** is the finest supported schedule (§4.9) | Fixed 10 min jitter and 1 h grace don't fit an hourly job; overlaps must be visible rather than silently queued; sub-hourly full dumps belong to PITR tooling. **Confirmed by the maintainer (2026-12-13)** |
@@ -1583,19 +1733,22 @@ which stay proposed and are decided in the 0.2 phase (they only affect the serve
 
 ### Prototype checks
 
-The 0.1 build runs **in parallel** with these checks (maintainer decision, 2026-12-13),
-gated as follows:
+The 0.1 build runs **in parallel** with these checks (maintainer decision, 2026-12-13).
+They are **pending flags, not gates**: an unverified item stays marked *unverified* in
+[providers](providers.md) and in the docs, nothing is blocked on it, and the operator
+decides when to trust a deployment with real data. Suggested order of attention:
 
-- **Before the first real (non-test-bucket) upload by a 0.1 build:** #1 (write-only
-  key), #2 (lock + lifecycle), #9 (`command` isolation).
-- **Before the `v0.1.0` tag:** #1, #2, #9, plus #7 (`mysqldump` read-only user) and #8
-  (Forgejo recipe paths, including a restore of the Postgres and MySQL/MariaDB variants).
-- **Not gating 0.1:** #3 (server, 0.2); #4, #5, #6 (recipes for apps not in 0.1; the
+- **Before relying on a deployment for real data:** #1 (write-only key), #2 (lock +
+  lifecycle), #9 (`command` isolation), #7 (`mysqldump` read-only user) and #8 (Forgejo
+  recipe paths, including a restore of the Postgres and MySQL/MariaDB variants).
+- **Not needed for 0.1:** #3 (server, 0.2); #4, #5, #6 (recipes for apps not in 0.1; the
   `sqlite` primitive ships in 0.1, but no recipe depends on it until #5 passes); #10
   (later); #11–13 (only affect how often skip-unchanged skips).
 
-If a check disproves something, the design and the code are fixed before the tag, and
-the result goes in [decisions](decisions.md).
+`keycheck` output (§4.11) from real deployments is accepted evidence for check #1.
+
+If a check disproves something, the design and the code are fixed, and the result goes
+in [decisions](decisions.md).
 
 Run these by hand against a real B2 account (test buckets) and real app containers,
 with the exact key capabilities the design uses. Record results in
@@ -1626,10 +1779,10 @@ with the exact key capabilities the design uses. Record results in
    starts a backup; how to tell it finished; which folder the zip lands in
    (`Backups/manual`? `Backups/scheduled`?), its naming, and the apps' default
    scheduled-backup interval and retention. None of this is stated as fact until checked.
-7. **`mysqldump` / `mariadb-dump` with a read-only user** (gates `v0.1.0`): the minimal
+7. **`mysqldump` / `mariadb-dump` with a read-only user** (pending): the minimal
    grants for `--single-transaction --no-tablespaces` (with triggers, views, events and
    routines), and which client works against current MySQL and MariaDB servers.
-8. **Forgejo recipe paths, on Postgres and on MySQL/MariaDB** (gates `v0.1.0`): data-dir
+8. **Forgejo recipe paths, on Postgres and on MySQL/MariaDB** (pending): data-dir
    layout in the official image, which subfolders are safe to exclude (logs, queues,
    indexers, tmp), and that each variant (`forgejo-postgres`: `pg_dump` + data dir;
    `forgejo-mysql`: `mysqldump`/`mariadb-dump` + data dir) restores into a working
@@ -1658,9 +1811,9 @@ with the exact key capabilities the design uses. Record results in
 | Version | Scope | First user |
 |---|---|---|
 | **0.1** | Agent: `postgres`, `mysql`, `sqlite`, `files`, `dir`, `command` sources; source registry (entry points); recipe loading and the 0.1 recipes (`forgejo-postgres`, `forgejo-mysql`); manifest + `content_hash`; **skip-unchanged** with `max_upload_age`; the **tier ladder** (`frequent` / `daily` / `weekly` / `long`) with due tiers; `age`; S3 `PutObject` (B2 reference); local keep-N; `/healthz` + `/status`; built-in scheduler (interval-scaled jitter, overlap recording) + `run --once`; report outbox (sends if `report.url` is set, server not required). CI per the code-checkin standard for the agent image, including recipe validation. No `restore` command: restores follow the manual procedure (§7.0). | A Forgejo stack on Postgres (an hourly `forgejo-db` job plus a nightly full `forgejo` job); a Forgejo-on-MySQL test stack validates the `mysql` recipe |
-| **0.2** | Server: report API, self-registering jobs (`server.yml` token hashes), bucket verification with list-only keys, **accounting for `unchanged` runs** (verified-unchanged, inconsistency alert, `stale`, per-tier upload-interval checks), missed-run detection with interval-scaled grace and overlap alerts, read-only jobs/job/run pages (last change / last upload, collapsed `unchanged` history), run-history retention, `backup-ledger token new`, per-job + overall health endpoints, webhook + ntfy alerts. Server image + Alembic. | Same jobs, now reporting |
+| **0.2** | Server: local accounts with a hardened first-run setup (§6.1), report API, jobs and report tokens minted in the UI/CLI (hashes in the database), bucket verification with list-only keys, **accounting for `unchanged` runs** (verified-unchanged, inconsistency alert, `stale`, per-tier upload-interval checks), missed-run detection with interval-scaled grace and overlap alerts, read-only jobs/job/run pages (last change / last upload, collapsed `unchanged` history), run-history retention, `backup-ledger-server token new`, per-job + overall health endpoints, webhook + ntfy alerts. Server image + Alembic. | Same jobs, now reporting |
 | **0.3** | `http` source; `restore` command (+ `--local`); the key helper (`backup-ledger keys create`, B2); optional `local_dir` second destination; restore-test tracking | Apps that need `http` (e.g. *arr API-triggered backups), document stacks |
-| **Later** | Several jobs (or schedules) in one agent config (decision 13); local accounts, then OIDC; PVE/PBS notification webhooks so guest backups show in the same table; more provider recipes tested (S3, R2, MinIO) and in the key helper; server-side size-anomaly checks | — |
+| **Later** | Several jobs (or schedules) in one agent config (decision 13); a TOTP second factor, then OIDC; PVE/PBS notification webhooks so guest backups show in the same table; more provider recipes tested (S3, R2, MinIO) and in the key helper; server-side size-anomaly checks | — |
 
 **Recipes beyond Forgejo** (Gitea, Home Assistant, Sonarr, Radarr, and others) aren't
 tied to a phase. Each is a YAML-only addition in a later minor release (0.1.x or 0.2.x)

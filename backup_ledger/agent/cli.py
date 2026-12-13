@@ -1,8 +1,11 @@
 """``backup-ledger-agent`` command line (design §4.9)."""
 
 import argparse
+import logging
+import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from backup_ledger.common.config import AgentConfig
 from backup_ledger.common.errors import ConfigError
@@ -11,7 +14,25 @@ from backup_ledger.common.version import get_version
 
 EXIT_OK = 0
 EXIT_CONFIG = 2
-EXIT_NOT_IMPLEMENTED = 70  # EX_SOFTWARE
+EXIT_FAILED = 1
+EXIT_KEYCHECK_WARNINGS = 3
+EXIT_LOCKED = 75  # EX_TEMPFAIL
+DEFAULT_STATE_DIR = "/state"
+DEFAULT_HEALTH_PORT = 8080
+FLUSH_TIMEOUT_S = 5.0
+
+
+def state_dir_from_env(environ: dict[str, str] | os._Environ[str] = os.environ) -> Path:
+    return Path(environ.get("BL_STATE_DIR") or DEFAULT_STATE_DIR)
+
+
+def _setup_logging(level: str) -> None:
+    logging.basicConfig(
+        level=getattr(logging, level.upper(), logging.INFO),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+        force=True,
+    )
 
 
 def _config_arg(parser: argparse.ArgumentParser) -> None:
@@ -40,7 +61,12 @@ def build_parser() -> argparse.ArgumentParser:
     _config_arg(run)
     serve = sub.add_parser("serve", help="run the built-in scheduler")
     _config_arg(serve)
-    sub.add_parser("healthcheck", help="exit 0 if the running agent is healthy")
+    keycheck = sub.add_parser(
+        "keycheck", help="check that each tier's write key is write-only; exit 3 on warnings"
+    )
+    _config_arg(keycheck)
+    health = sub.add_parser("healthcheck", help="exit 0 if the running agent is healthy")
+    _config_arg(health)
     sub.add_parser("version", help="print the version")
     return parser
 
@@ -57,6 +83,86 @@ def _load(args: argparse.Namespace) -> AgentConfig | None:
     for warning in config.warnings:
         print(f"warning: {warning}", file=sys.stderr)
     return config
+
+
+def _flush_outbox(config: AgentConfig, state_dir: Path) -> None:
+    """One best-effort send per queued report, short timeout. Never raises."""
+    try:
+        from backup_ledger.agent.outbox import OutboxSender, _post
+        from backup_ledger.common.report import outbox_dir
+
+        def post(url: str, token: str, body: bytes, timeout: float) -> tuple[int, bytes]:
+            return _post(url, token, body, min(timeout, FLUSH_TIMEOUT_S))
+
+        OutboxSender(outbox_dir(state_dir), config, os.environ, post=post).process_once()
+    except Exception as exc:  # noqa: BLE001 - reports are best-effort
+        print(f"warning: could not send queued reports ({type(exc).__name__})", file=sys.stderr)
+
+
+def _cmd_run(config: AgentConfig) -> int:
+    from backup_ledger.agent.outbox import send_now
+    from backup_ledger.agent.run import RunLocked, run_once
+    from backup_ledger.agent.sources._util import ensure_non_dumpable
+    from backup_ledger.common.units import format_duration
+
+    try:
+        ensure_non_dumpable()
+    except Exception as exc:  # noqa: BLE001 - hardening, not a reason to skip a backup
+        print(
+            f"warning: could not mark the process non-dumpable ({type(exc).__name__})",
+            file=sys.stderr,
+        )
+    state_dir = state_dir_from_env()
+    try:
+        result = run_once(
+            config,
+            os.environ,
+            state_dir=state_dir,
+            on_start=lambda report: send_now(config, os.environ, report),
+        )
+    except RunLocked:
+        print("another run is in progress", file=sys.stderr)
+        return EXIT_LOCKED
+    _flush_outbox(config, state_dir)
+    seconds = max(0, int((result.ended_at - result.started_at).total_seconds()))
+    tiers = ",".join(u["tier"] for u in result.uploads) or "-"
+    line = (
+        f"{result.status}: tiers={tiers} bytes={result.bundle_bytes or 0} "
+        f"duration={format_duration(seconds)}"
+    )
+    if result.error:
+        line += f" error={result.error}"
+    print(line)
+    return EXIT_OK if result.exit_code == 0 else EXIT_FAILED
+
+
+def _cmd_keycheck(config: AgentConfig) -> int:
+    from backup_ledger.agent.keycheck import CALLS_PER_TIER, check_keys
+
+    warnings = check_keys(config, os.environ)
+    for warning in warnings:
+        print(f"warning: {warning}")
+    if warnings:
+        return EXIT_KEYCHECK_WARNINGS
+    tiers = len(config.destination.tiers.configured())
+    print(f"all write keys are write-only ({tiers} tiers, {tiers * CALLS_PER_TIER} calls denied)")
+    return EXIT_OK
+
+
+def _cmd_healthcheck(args: argparse.Namespace) -> int:
+    from backup_ledger.agent.health import healthcheck_cli
+
+    port = None
+    try:
+        port = load_config(args.config or config_path_from_env()).health.port
+    except ConfigError:
+        pass
+    if port is None:
+        try:
+            port = int(os.environ.get("HEALTH_PORT", DEFAULT_HEALTH_PORT))
+        except ValueError:
+            port = DEFAULT_HEALTH_PORT
+    return healthcheck_cli(port)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -76,11 +182,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(dump_config(config), end="")
         return EXIT_OK
 
-    print(
-        f"'{args.command}' is not implemented in this build (part 3 of the 0.1 build)",
-        file=sys.stderr,
-    )
-    return EXIT_NOT_IMPLEMENTED
+    if args.command == "healthcheck":
+        return _cmd_healthcheck(args)
+
+    config = _load(args)
+    if config is None:
+        return EXIT_CONFIG
+    _setup_logging(config.log.level)
+    if args.command == "run":
+        return _cmd_run(config)
+    if args.command == "keycheck":
+        return _cmd_keycheck(config)
+    if args.command == "serve":
+        from backup_ledger.agent.service import serve
+
+        return serve(config, os.environ, state_dir_from_env())
+    raise AssertionError(args.command)  # argparse rejects anything else
 
 
 if __name__ == "__main__":

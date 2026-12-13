@@ -9,9 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Server core (`backup-ledger-server`, image `backup-ledger-server`): Flask app, SQLite
+  (WAL) with Alembic migrations run on start, `server.yml` settings (`*_env` names
+  only; an `age` identity in config or env is refused).
+- Server local accounts: one-time first-run setup token in `/data/setup-token` (or
+  `BL_ADMIN_USER` + `BL_ADMIN_PASSWORD_FILE`), Argon2id passwords with a length and
+  common-password policy, login rate limiting per username and IP with doubling
+  lockouts, server-side `__Host-` sessions (12 h idle, 7 days absolute), CSRF + Origin
+  checks, strict security headers, `admin`/`viewer` roles with last-admin protection,
+  and an audit log.
+- Report API: `GET /api/v1/meta`, `POST /api/v1/reports` (bearer token bound to one
+  job; idempotent `201`/`200`/`409`, `426` for an unsupported `api_revision`, 256 KiB
+  limit, error strings re-redacted), `/healthz`, and `/health` stubs behind the optional
+  `BL_HEALTH_TOKEN`.
+- Jobs and report tokens: **New job** / **Rotate token** / **Disable** / **Delete** in
+  the UI, `token new|revoke`, `user create|reset-password`, `db upgrade|check` and
+  `serve` (waitress) in the CLI. Tokens are shown once; only SHA-256 hashes are stored.
+- `examples/server` (compose, `server.yml`, `.env.example`); CI Migration check and a
+  server image build + smoke test.
+- Source primitives `postgres`, `mysql`, `sqlite`, `files`, `dir` and `command`, with
+  the optional `commit` hook so `dir` `new_since_last` only advances after a successful
+  upload.
+- Run pipeline: manifest and `content_hash`, skip-unchanged with the tier ladder,
+  `tar` + `zstd` + `age` bundle, S3 upload with a write-only key (single and multipart),
+  local keep-N, report outbox with retries.
+- `serve` (scheduler with jitter and overlap recording, `/healthz` and `/status`, PID 1
+  signal handling and reaping), `run --once`, `healthcheck` and `keycheck` (checks that
+  each tier's key is write-only). State directory via `BL_STATE_DIR`.
+- Docker end-to-end test (`tests/e2e`, marker `integration`): Postgres, MinIO with
+  versioning and a put-only key, three runs, and the manual restore procedure.
 - Agent package skeleton (`backup_ledger`, hatchling, `VERSION` as the single version
   source) and the `backup-ledger-agent` CLI: `config validate`, `config show`, `version`.
-  `run`, `serve` and `healthcheck` are stubs (exit 70) until the pipeline lands.
 - Agent config schema (pydantic) with duration and size units, secret rules (`*_env`
   fields take names only; an `age` identity in the config file or environment is
   refused), `BL_` env overrides, and recipe expansion (`params`, `overrides`, extra
@@ -28,6 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Design: the server has local logins in v1 (decision 6 reversed; forward-auth is no
+  longer the access control), and report tokens are minted by an admin in the UI or
+  CLI with only the hash in the database (decision 11); `server.yml` `jobs:` entries are
+  optional overrides and a `token_sha256` there is now an error. Report `overlaps` is a
+  count. Threat model: login, setup race, stolen session and stolen admin positions.
 - Design: extensible agent (source primitives, recipes, `command` source), server
   slimmed (no `log_tail`, accounts deferred behind forward-auth, self-registering jobs,
   operator-minted report tokens), key-provisioning helper planned.

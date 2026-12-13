@@ -39,6 +39,9 @@ class SourceContext:
     run_id: str
     environ: Mapping[str, str]
     log: Any  # logging.Logger or LoggerAdapter, already scoped to this source
+    #: The agent's persistent state directory (survives runs, unlike staging). ``None`` in
+    #: unit tests; primitives that keep state fall back to a layout relative to staging.
+    state_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -55,6 +58,9 @@ class CollectResult:
     files: list[CollectedFile]
     meta: dict[str, Any] = field(default_factory=dict)  # goes into the manifest
     warnings: list[str] = field(default_factory=list)  # reported, never fail the run
+    #: Not in the manifest. Handed back to ``SourcePrimitive.commit`` after a successful
+    #: run, so state is only advanced once the data is safely uploaded.
+    pending: dict[str, Any] = field(default_factory=dict)
 
 
 class SourcePrimitive(ABC):
@@ -71,6 +77,16 @@ class SourcePrimitive(ABC):
 
         ``staging_dir`` exists and is empty on entry. Raise ``SourceError`` on failure; the
         pipeline treats any other exception as a failure too, with a generic message.
+        """
+
+    def commit(self, config: Any, result: CollectResult, ctx: SourceContext) -> None:  # noqa: B027
+        """Optional hook, called by the pipeline after a **successful** run (``uploaded``, or
+        ``unchanged``) for each source that collected. Default: nothing.
+
+        Primitives that keep "what I shipped last" state (``dir`` with ``new_since_last``)
+        must record it here from ``result.pending``, never in ``collect``, so a failed
+        upload leaves the state alone and the next run ships the same data again. Raising
+        is logged and ignored: it never changes the run's result.
         """
 
     @abstractmethod

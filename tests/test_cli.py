@@ -1,6 +1,17 @@
+from datetime import UTC, datetime, timedelta
+
 import yaml
 
-from backup_ledger.agent.cli import EXIT_CONFIG, EXIT_NOT_IMPLEMENTED, EXIT_OK, main
+from backup_ledger.agent import health, keycheck, outbox, service
+from backup_ledger.agent import run as run_mod
+from backup_ledger.agent.cli import (
+    EXIT_CONFIG,
+    EXIT_FAILED,
+    EXIT_KEYCHECK_WARNINGS,
+    EXIT_LOCKED,
+    EXIT_OK,
+    main,
+)
 from backup_ledger.common.version import get_version
 
 from .conftest import EXAMPLES, RECIPES
@@ -63,11 +74,111 @@ def test_show_refuses_an_age_identity_in_env(capsys, monkeypatch):
     assert "X" in out.err
 
 
-def test_unimplemented_commands_exit_70(capsys, monkeypatch):
-    for args in (["run", "--once"], ["serve"], ["healthcheck"]):
-        code, out = run(args, capsys, monkeypatch)
-        assert code == EXIT_NOT_IMPLEMENTED
-        assert "not implemented in this build" in out.err
+def _result(status="uploaded", exit_code=0, error=None):
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    return run_mod.RunResult(
+        "rid",
+        status,
+        t0,
+        t0 + timedelta(seconds=7),
+        error,
+        "h",
+        [{"tier": "daily", "bucket": "b", "object_key": "k", "etag": "e", "bytes": 5}],
+        exit_code,
+        bundle_bytes=5,
+    )
+
+
+def test_run_once_summary_and_exit_codes(capsys, monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_run_once(config, environ, *, state_dir, on_start, **kw):
+        seen["state_dir"] = state_dir
+        seen["on_start"] = on_start
+        return _result()
+
+    monkeypatch.setattr(run_mod, "run_once", fake_run_once)
+    monkeypatch.setattr(outbox.OutboxSender, "process_once", lambda self: 0)
+    env = {"BL_STATE_DIR": str(tmp_path / "st"), "BL_CONFIG": EXAMPLE}
+    code, out = run(["run", "--once"], capsys, monkeypatch, env=env)
+    assert code == EXIT_OK
+    assert seen["state_dir"] == tmp_path / "st" and callable(seen["on_start"])
+    assert out.out.strip() == "uploaded: tiers=daily bytes=5 duration=7s"
+
+    monkeypatch.setattr(run_mod, "run_once", lambda *a, **k: _result("failed", 1, "boom"))
+    code, out = run(["run", "--once"], capsys, monkeypatch, env=env)
+    assert code == EXIT_FAILED and "failed" in out.out and "boom" in out.out
+
+    monkeypatch.setattr(run_mod, "run_once", lambda *a, **k: _result("unchanged"))
+    code, _ = run(["run", "--once"], capsys, monkeypatch, env=env)
+    assert code == EXIT_OK
+
+
+def test_run_once_locked_exits_75(capsys, monkeypatch):
+    def locked(*a, **k):
+        raise run_mod.RunLocked("x")
+
+    monkeypatch.setattr(run_mod, "run_once", locked)
+    code, out = run(["run", "--once"], capsys, monkeypatch, env={"BL_CONFIG": EXAMPLE})
+    assert code == EXIT_LOCKED
+    assert "another run is in progress" in out.err
+
+
+def test_run_once_flush_failure_never_fails_the_command(capsys, monkeypatch):
+    monkeypatch.setattr(run_mod, "run_once", lambda *a, **k: _result())
+
+    def boom(self):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(outbox.OutboxSender, "process_once", boom)
+    code, out = run(["run", "--once"], capsys, monkeypatch, env={"BL_CONFIG": EXAMPLE})
+    assert code == EXIT_OK
+
+
+def test_run_once_bad_config_exits_2(capsys, monkeypatch):
+    code, _ = run(["run", "--once", "--config", "/nope.yml"], capsys, monkeypatch)
+    assert code == EXIT_CONFIG
+
+
+def test_keycheck_clean_and_warnings(capsys, monkeypatch):
+    env = {"BL_CONFIG": EXAMPLE}
+    monkeypatch.setattr(keycheck, "check_keys", lambda c, e: [])
+    code, out = run(["keycheck"], capsys, monkeypatch, env=env)
+    assert code == EXIT_OK
+    assert "all write keys are write-only (" in out.out and "calls denied)" in out.out
+
+    monkeypatch.setattr(
+        keycheck, "check_keys", lambda c, e: ["tier daily: write key can ListObjects"]
+    )
+    code, out = run(["keycheck"], capsys, monkeypatch, env=env)
+    assert code == EXIT_KEYCHECK_WARNINGS
+    assert "write key can ListObjects" in out.out
+    assert "all write keys" not in out.out
+
+
+def test_serve_passes_state_dir(capsys, monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_serve(config, environ, state_dir, **kw):
+        seen["state_dir"] = state_dir
+        return 0
+
+    monkeypatch.setattr(service, "serve", fake_serve)
+    env = {"BL_CONFIG": EXAMPLE, "BL_STATE_DIR": str(tmp_path)}
+    code, _ = run(["serve"], capsys, monkeypatch, env=env)
+    assert code == EXIT_OK and seen["state_dir"] == tmp_path
+
+
+def test_healthcheck_port_from_config_then_env_then_default(capsys, monkeypatch):
+    ports = []
+    monkeypatch.setattr(health, "healthcheck_cli", lambda port: ports.append(port) or 0)
+    run(["healthcheck"], capsys, monkeypatch, env={"BL_CONFIG": EXAMPLE, "HEALTH_PORT": "9999"})
+    assert ports[-1] == 8080  # the config loads: its health.port wins
+    run(["healthcheck", "--config", "/nope.yml"], capsys, monkeypatch, env={"HEALTH_PORT": "9999"})
+    assert ports[-1] == 9999
+    monkeypatch.delenv("HEALTH_PORT")
+    run(["healthcheck", "--config", "/nope.yml"], capsys, monkeypatch)
+    assert ports[-1] == 8080
 
 
 def test_version(capsys, monkeypatch):
