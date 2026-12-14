@@ -188,7 +188,8 @@ set to its public URL and `BL_TRUSTED_PROXIES` to the proxy's address.
 ```sh
 pip install -e '.[dev,server]'
 ruff check . && ruff format --check .
-pytest
+pytest -m 'not integration' -n auto   # unit tests, parallel
+pytest -m integration                  # needs Docker
 backup-ledger-agent config validate --config examples/forgejo-postgres/backup/agent.yml
 backup-ledger-agent config show --config examples/forgejo-postgres/backup/agent.yml
 ```
@@ -198,7 +199,8 @@ The agent image builds with `docker build -f docker/agent.Dockerfile .`; `docker
 `docker/server-smoke-test.sh <image>` checks it. `backup-ledger-server db upgrade` and
 `db check` run the migrations and the model-drift check against `BL_DATA_DIR`. `pytest -m integration tests/e2e` runs the Docker end-to-end tests (agent: Postgres,
 MinIO and the real image, including a restore; server: setup, token, report, verification
-and tamper detection).
+and tamper detection). They build the images themselves; set `BL_E2E_IMAGE` (agent) and
+`BL_E2E_SERVER_IMAGE` (server) to use prebuilt images instead, as CI does.
 
 ## What's New
 

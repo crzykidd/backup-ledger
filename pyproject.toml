@@ -30,6 +30,7 @@ dev = [
   "pytest>=8",
   "ruff>=0.6",
   "moto[s3]>=5",
+  "pytest-xdist>=3.5",
 ]
 
 [project.scripts]
@@ -74,4 +75,5 @@ testpaths = ["tests"]
 markers = [
   "config_validation: validates every example agent.yml and every recipe (CI check 'Config validation')",
   "integration: needs Docker; skipped when unavailable",
+  "dbs(*kinds): shared DB containers (postgres, mysql, mariadb) to start up front, in parallel",
 ]

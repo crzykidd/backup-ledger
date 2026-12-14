@@ -1,9 +1,5 @@
 # ruff: noqa: E501, S603, S607
 import json
-import shutil
-import subprocess
-import time
-import uuid
 from pathlib import Path
 
 import pytest
@@ -165,63 +161,21 @@ def test_restore_steps():
 # --- integration ---------------------------------------------------------------------
 
 
-def _docker_ok() -> bool:
-    if not shutil.which("docker"):
-        return False
-    try:
-        return subprocess.run(["docker", "info"], capture_output=True, timeout=20).returncode == 0  # noqa: S603, S607
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-
-
 @pytest.mark.integration
-@pytest.mark.skipif(not _docker_ok(), reason="Docker not available")
-def test_integration_postgres17(tmp_path, staging, make_ctx):
-    from tests.sources.conftest import write_docker_wrappers
-
-    write_docker_wrappers(tmp_path / "wrap", "postgres:17", {"psql": "psql", "pg_dump": "pg_dump"})
-    name = f"bl-test-pg-{uuid.uuid4().hex[:8]}"
-    subprocess.run(
-        [
-            "docker",
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            name,
-            "-e",
-            "POSTGRES_PASSWORD=pw",
-            "-p",
-            "127.0.0.1::5432",
-            "postgres:17",
-        ],
-        check=True,
-        capture_output=True,
-    )
-    try:
-        port = (
-            subprocess.run(
-                ["docker", "port", name, "5432/tcp"], check=True, capture_output=True, text=True
-            )
-            .stdout.strip()
-            .splitlines()[0]
-            .rsplit(":", 1)[1]
-        )
-        ctx = make_ctx({"PG_PW": "pw", "BL_PG_BIN_DIR": str(tmp_path / "wrap")})
-        c = cfg(host="127.0.0.1", port=int(port), database="postgres", user="postgres")
-        res = None
-        for _ in range(60):
-            try:
-                res = PostgresPrimitive().collect(c, staging, ctx)
-                break
-            except SourceError:
-                time.sleep(1)
-        assert res is not None
-        assert res.files[0].path == "postgres.sql"
-        assert res.meta["server_version"].startswith("17.")
-        assert "PostgreSQL" in (staging / "postgres.sql").read_text()
-    finally:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+@pytest.mark.dbs("postgres")
+def test_integration_postgres17(tmp_path, postgres_server, staging, make_ctx):
+    srv = postgres_server
+    wrap = srv.wrappers(tmp_path / "wrap")
+    db = srv.unique("src")
+    srv.sql(f"CREATE DATABASE {db}")
+    srv.sql("CREATE TABLE public.t1 (id int)", database=db)
+    ctx = make_ctx({"PG_PW": "pw", "BL_PG_BIN_DIR": str(wrap)})
+    c = cfg(host="127.0.0.1", port=srv.port, database=db, user="postgres")
+    res = PostgresPrimitive().collect(c, staging, ctx)
+    assert res.files[0].path == f"{db}.sql"
+    assert res.meta["server_version"].startswith("17.")
+    dump = (staging / f"{db}.sql").read_text()
+    assert "PostgreSQL" in dump and "CREATE TABLE public.t1" in dump
 
 
 def test_fixed_restrict_key_only_when_supported_and_plain(fake_bin, staging, make_ctx):

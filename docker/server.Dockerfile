@@ -13,6 +13,14 @@ RUN python -m build --wheel --outdir /wheels
 # --- runtime stage -------------------------------------------------------------------
 FROM python:3.15-slim-bookworm
 
+COPY --from=build /wheels /wheels
+RUN whl="$(ls /wheels/*.whl)" \
+ && pip install --no-cache-dir "${whl}[server]" \
+ && rm -rf /wheels
+
+# Build args and labels come after the expensive layers: REVISION changes on every
+# commit, and an ARG/LABEL early in the stage would invalidate every layer below it
+# (the apt installs) in the CI build cache.
 ARG VERSION=0.0.0
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="backup-ledger-server" \
@@ -21,11 +29,6 @@ LABEL org.opencontainers.image.title="backup-ledger-server" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.licenses="MIT"
-
-COPY --from=build /wheels /wheels
-RUN whl="$(ls /wheels/*.whl)" \
- && pip install --no-cache-dir "${whl}[server]" \
- && rm -rf /wheels
 
 ENV BL_BUILD_REVISION=${REVISION} \
     PYTHONUNBUFFERED=1 \
