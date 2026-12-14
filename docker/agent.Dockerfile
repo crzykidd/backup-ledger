@@ -2,7 +2,7 @@
 # backup-ledger agent image (design §4.2.3, §4.9).
 
 # --- build stage: turn the source tree into a wheel ---------------------------------
-FROM python:3.12-slim-bookworm AS build
+FROM python:3.15-slim-bookworm AS build
 WORKDIR /src
 RUN pip install --no-cache-dir build hatchling
 COPY pyproject.toml VERSION README.md LICENSE ./
@@ -11,7 +11,7 @@ COPY recipes ./recipes
 RUN python -m build --wheel --outdir /wheels
 
 # --- runtime stage -------------------------------------------------------------------
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 ARG VERSION=0.0.0
 ARG REVISION=unknown
