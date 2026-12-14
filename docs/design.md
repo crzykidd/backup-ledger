@@ -1387,6 +1387,24 @@ admins also see the admin pages.
 | **Buckets** | all | Endpoint, bucket, list-key id (last 4 characters only; the key is never shown), last listing time and result |
 | **Alerts** | all | Configured channels (the URL's host only, never a path, topic or secret), recent alert events. Admins: **Send test alert** (POST + CSRF, audit-logged) |
 | **Users** | admin | Users, roles, state, last login; create, change role, disable/enable, force password change, revoke sessions, delete |
+| **Release notes** (`/release-notes`) | all | The running version's `CHANGELOG.md` section, the build channel and revision. Dev and main builds show `[Unreleased]` plus the latest release instead |
+
+**Version badge and upgrade notice.** Every page, including login and setup, carries a
+badge top right. The images take a `CHANNEL` build arg (`BL_BUILD_CHANNEL`): `release` for
+a GitHub release, `main` for a push to `main`, `dev` for a push to `dev` (and anything built
+without the arg). A release build shows `v0.1.0` linked to its GitHub release; a `main` or
+`dev` build shows `0.1.0 · dev · 1a2b3c4` in a different colour, linked to the commit. The
+hover text is `version_string()`. Logged-out pages show the version and the channel word
+only (no revision, no commit link, no hover text), so they disclose no more than
+`/api/v1/meta`'s version. The wheel bundles `CHANGELOG.md` as `backup_ledger/_CHANGELOG.md`.
+On a `release` build, a logged-in user whose `users.last_seen_version` differs from the
+running version gets a "What's new in v<version>" panel (a no-JS `<dialog open>`) on any GET
+page, with that version's changelog section and a link to the GitHub release; **Got it**
+(POST + CSRF) records the version. Users created on a version start with it recorded, so a
+fresh install shows nothing. Dev and main builds never show the panel (their version does
+not change per build). The changelog's small Markdown subset (headings, bullets, `code`,
+bold, `http(s)` links) is rendered with everything else escaped; no raw HTML passes
+through.
 
 Run history collapses consecutive `unchanged` runs into one row ("unchanged ×23, from
 2026-12-14 01:00 UTC to 2026-12-14 23:00 UTC, against run 6f1c2c8e"), so an hourly job
@@ -1625,7 +1643,8 @@ restore_tests(id, job_id, tested_at, result, note)          -- 0.3
 job_tokens(id, job_id, token_sha256 UNIQUE, created_at, created_by, revoked_at,
            last_used_at)                            -- one row with revoked_at NULL per job
 users(id, username UNIQUE, password_hash, role, disabled, must_change_password,
-      created_at, password_changed_at, last_login_at)
+      created_at, password_changed_at, last_login_at,
+      last_seen_version)               -- last release notes dismissed; NULL = never
 sessions(id, id_sha256 UNIQUE, user_id, csrf_token, created_at, last_seen_at, ip)
 login_attempts(id, kind, key, failures, window_started_at, last_failure_at, lockouts,
                locked_until)                        -- UNIQUE(kind, key); kind = user | ip

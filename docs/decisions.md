@@ -5,6 +5,35 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ---
 
+## 2026-12-13 — Server UI version badge and a per-user "what's new" notice
+
+- **What.**
+  - Build channel: both Dockerfiles take `ARG CHANNEL=dev` -> `BL_BUILD_CHANNEL`
+    (`release` | `main` | `dev`); `publish.yml` sets it from the trigger (release event,
+    push to `main`, push to `dev`). Agent image gets it too, to keep the Dockerfiles in
+    step. `ci.yml` is untouched, so CI builds report `dev`. Unset means `dev`.
+  - The notice is per user: `users.last_seen_version` (nullable, migration `0003`). It is
+    compared with the running version on `release` builds only; users are created with
+    the current version recorded, so a fresh install or a new account sees nothing, and
+    existing users see the first release's notes after upgrading.
+  - No JavaScript: the notice is a server-rendered `<dialog open>` (non-modal, styled as a
+    fixed panel) with a POST "Got it" form, which fits the strict CSP. It is rendered on
+    GET responses only (a page produced by a POST, such as the one-time token page, must
+    not be left through a redirect), and not during a forced password change.
+  - Release notes come from `CHANGELOG.md`, bundled in the wheel as
+    `backup_ledger/_CHANGELOG.md` (hatch `force-include`, plus sdist include, plus a
+    `COPY` in both build stages). One parser; a hand-rolled renderer for the changelog's
+    Markdown subset that escapes first and only emits `http(s)` links, rather than adding
+    a Markdown dependency whose raw-HTML options would need locking down.
+  - Logged-out pages show the version and the channel word, never the revision or the
+    commit link, to stay within what `/api/v1/meta` already discloses (the version).
+- **Rejected.** A `dev` badge based on `VERSION` containing a pre-release suffix (all
+  `dev` builds share the release's number, so it cannot tell them apart); a single
+  site-wide "seen" flag (a viewer would never see what an admin dismissed); a JS modal.
+- **No security-model change.** No new rights for the agent or the server.
+
+---
+
 ## 2026-12-13 — Komodo Core joins 0.1: folder mode for `dir`, a root sidecar, a 05:30 schedule
 
 - **What.**

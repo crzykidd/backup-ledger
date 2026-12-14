@@ -5,7 +5,7 @@
 FROM python:3.15-slim-bookworm AS build
 WORKDIR /src
 RUN pip install --no-cache-dir build hatchling
-COPY pyproject.toml VERSION README.md LICENSE ./
+COPY pyproject.toml VERSION README.md CHANGELOG.md LICENSE ./
 COPY backup_ledger ./backup_ledger
 COPY recipes ./recipes
 RUN python -m build --wheel --outdir /wheels
@@ -51,6 +51,7 @@ COPY recipes /usr/share/backup-ledger/recipes
 # (the apt installs) in the CI build cache.
 ARG VERSION=0.0.0
 ARG REVISION=unknown
+ARG CHANNEL=dev
 LABEL org.opencontainers.image.title="backup-ledger-agent" \
       org.opencontainers.image.description="backup-ledger agent: collect, age-encrypt and upload with a write-only key" \
       org.opencontainers.image.source="https://github.com/crzykidd/backup-ledger" \
@@ -59,6 +60,7 @@ LABEL org.opencontainers.image.title="backup-ledger-agent" \
       org.opencontainers.image.licenses="MIT"
 
 ENV BL_BUILD_REVISION=${REVISION} \
+    BL_BUILD_CHANNEL=${CHANNEL} \
     BL_RECIPES_DIR=/usr/share/backup-ledger/recipes \
     PYTHONUNBUFFERED=1
 

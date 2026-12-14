@@ -15,6 +15,10 @@ echo "$out"
 ver="$(tr -d '[:space:]' < VERSION)"
 case "$out" in *"$ver"*) ;; *) fail "version output lacks $ver: $out" ;; esac
 
+echo "bundled release notes:"
+docker run --rm --entrypoint python "$image" -c "from backup_ledger.server import release_notes as r; t = r.load_changelog(); assert t and r.parse_sections(t), 'CHANGELOG not bundled'" \
+  || fail "CHANGELOG.md is not bundled in the image"
+
 echo "runtime user:"
 uid="$(docker run --rm --entrypoint id "$image" -u)"
 [ "$uid" = "10002" ] || fail "expected uid 10002, got $uid"

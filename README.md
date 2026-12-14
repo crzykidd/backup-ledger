@@ -182,6 +182,10 @@ set to its public URL and `BL_TRUSTED_PROXIES` to the proxy's address.
    your LAN.
 5. Add ntfy or webhook channels under `alerts:` in `server.yml` and press **Alerts →
    Send test alert**.
+6. The top-right badge shows the build: `v0.1.0` for a release, `0.1.0 · dev · 1a2b3c4`
+   (amber) for `:dev` and `:latest`-from-`main` builds. After an upgrade to a new release
+   the UI shows that release's notes once per user; **Release notes** in the footer shows
+   them again.
 
 ## Development
 

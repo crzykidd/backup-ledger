@@ -5,7 +5,7 @@
 FROM python:3.15-slim-bookworm AS build
 WORKDIR /src
 RUN pip install --no-cache-dir build hatchling
-COPY pyproject.toml VERSION README.md LICENSE ./
+COPY pyproject.toml VERSION README.md CHANGELOG.md LICENSE ./
 COPY backup_ledger ./backup_ledger
 COPY recipes ./recipes
 RUN python -m build --wheel --outdir /wheels
@@ -23,6 +23,7 @@ RUN whl="$(ls /wheels/*.whl)" \
 # (the apt installs) in the CI build cache.
 ARG VERSION=0.0.0
 ARG REVISION=unknown
+ARG CHANNEL=dev
 LABEL org.opencontainers.image.title="backup-ledger-server" \
       org.opencontainers.image.description="backup-ledger server: report API, list-only verification, status and alerts" \
       org.opencontainers.image.source="https://github.com/crzykidd/backup-ledger" \
@@ -31,6 +32,7 @@ LABEL org.opencontainers.image.title="backup-ledger-server" \
       org.opencontainers.image.licenses="MIT"
 
 ENV BL_BUILD_REVISION=${REVISION} \
+    BL_BUILD_CHANNEL=${CHANNEL} \
     PYTHONUNBUFFERED=1 \
     BL_DATA_DIR=/data
 

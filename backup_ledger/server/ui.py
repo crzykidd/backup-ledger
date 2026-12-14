@@ -28,7 +28,8 @@ from flask import (
 )
 from sqlalchemy import select
 
-from backup_ledger.server import accounts, audit, bootstrap, hooks, tokens
+from backup_ledger.common.version import get_build_channel, get_version
+from backup_ledger.server import accounts, audit, bootstrap, buildinfo, hooks, tokens
 from backup_ledger.server.app import get_db
 from backup_ledger.server.models import Job, User, UserSession
 
@@ -193,7 +194,19 @@ def _pre_csrf_cookie(resp: Response) -> Response:
 
 @bp.app_context_processor
 def _template_globals() -> dict[str, Any]:
-    return {"csrf_token": csrf_token, "current_user": g.get("user")}
+    user: User | None = g.get("user")
+    notice = None
+    # Not while a forced password change is pending (the dismiss POST would be redirected),
+    # and not on a page rendered by a POST (the dismiss redirect is a GET; a token page
+    # shown once must not be navigated away from).
+    if user is not None and not user.must_change_password and request.method == "GET":
+        notice = buildinfo.whats_new(user.last_seen_version)
+    return {
+        "csrf_token": csrf_token,
+        "current_user": user,
+        "build_badge": buildinfo.badge(authenticated=user is not None),
+        "whats_new": notice,
+    }
 
 
 def admin_required(view: Callable[..., Any]) -> Callable[..., Any]:
@@ -303,6 +316,25 @@ def logout():
     resp = redirect(url_for("ui.login"))
     _clear_cookie(resp, cookie_names()[0])
     return resp
+
+
+@bp.get("/release-notes")
+def release_notes_page():
+    return _page("release_notes.html", page=buildinfo.notes_page())
+
+
+@bp.post("/release-notes/seen")
+def release_notes_seen():
+    """ "Got it" on the upgrade notice. Only a release build records anything."""
+    if get_build_channel() == "release":
+        user: User = g.user
+        user.last_seen_version = get_version()
+        get_db().commit()
+    target = request.form.get("next", "")
+    # Back to the page the notice was on; only a same-site absolute path is accepted.
+    if not target.startswith("/") or target.startswith(("//", "/\\")) or "\n" in target:
+        target = url_for("ui.jobs")
+    return redirect(target)
 
 
 @bp.route("/account/password", methods=["GET", "POST"])

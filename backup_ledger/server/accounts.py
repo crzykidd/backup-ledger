@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from backup_ledger.common.version import get_version
 from backup_ledger.server import audit
 from backup_ledger.server.models import LoginAttempt, User, UserSession, utcnow
 from backup_ledger.server.passwords import Hasher, policy_problems
@@ -114,6 +115,7 @@ def create_user(
         must_change_password=must_change_password,
         created_at=now,
         password_changed_at=now,
+        last_seen_version=get_version(),  # a new account has no "what's new" to catch up on
     )
     db.add(user)
     db.flush()

@@ -344,6 +344,8 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     password_changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # The last release whose notes this user dismissed (design §6.2); NULL = never.
+    last_seen_version: Mapped[str | None] = mapped_column(String(32))
 
     @property
     def is_admin(self) -> bool:

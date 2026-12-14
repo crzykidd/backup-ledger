@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Server UI: a version badge top right on every page. Release builds show `v0.1.0`
+  linked to the GitHub release; `:dev` and `main` builds show `0.1.0 · dev · 1a2b3c4` in
+  amber, linked to the commit. The images take a `CHANNEL` build arg (`BL_BUILD_CHANNEL`,
+  set by the publish workflow to `release`, `main` or `dev`). Logged-out pages show only
+  the version and channel.
+- Server UI: after an upgrade to a new release, each user sees that release's notes
+  (from the bundled `CHANGELOG.md`) once, with a **Got it** button, and **Release notes**
+  in the footer shows them any time. New users and dev/main builds see no popup. Adds
+  `users.last_seen_version` (migration `0003`, applied on start).
+
 ## [0.1.0] — 2026-12-13
 
 ### Added
