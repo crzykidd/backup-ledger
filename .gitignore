@@ -26,6 +26,7 @@ htmlcov/
 *.age-identity
 *.agekey
 .claude/settings.local.json
+.claude/worktrees/
 
 # Local test data
 /state/

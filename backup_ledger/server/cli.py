@@ -197,6 +197,16 @@ def cmd_alerts_test(settings: Settings) -> int:
     return EXIT_ERROR if failed else EXIT_OK
 
 
+# waitress (2.x+) clears X-Forwarded-* from peers it doesn't trust, and by default it
+# trusts none, so the app's TrustedProxyMiddleware (BL_TRUSTED_PROXIES) would never see
+# them. The middleware is the one owner of proxy-header trust: waitress passes the headers
+# through untouched and the middleware ignores them unless the peer is a trusted proxy.
+WAITRESS_OPTIONS: dict[str, object] = {
+    "ident": "backup-ledger",
+    "clear_untrusted_proxy_headers": False,
+}
+
+
 def cmd_serve(settings: Settings, host: str, port: int, threads: int) -> int:
     import waitress
 
@@ -210,7 +220,7 @@ def cmd_serve(settings: Settings, host: str, port: int, threads: int) -> int:
     worker.start()
     logging.getLogger(__name__).info("listening on %s:%d", host, port)
     try:
-        waitress.serve(app, host=host, port=port, threads=threads, ident="backup-ledger")
+        waitress.serve(app, host=host, port=port, threads=threads, **WAITRESS_OPTIONS)
     finally:
         worker.stop()
     return EXIT_OK

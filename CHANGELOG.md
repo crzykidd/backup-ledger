@@ -97,3 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `forgejo-mysql`), `mysql` source moved into 0.1, other app recipes deferred to later
   minor releases, a manual restore procedure until the 0.3 `restore` command, and the
   0.1 build running in parallel with the prototype checks behind explicit gates.
+
+### Fixed
+
+- Server behind a reverse proxy: waitress no longer strips `X-Forwarded-For` /
+  `X-Forwarded-Proto` before the app's trusted-proxy check (`BL_TRUSTED_PROXIES`), so
+  login lockouts and audit entries use the real client IP and HSTS is sent over HTTPS.
