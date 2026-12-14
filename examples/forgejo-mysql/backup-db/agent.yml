@@ -1,0 +1,37 @@
+# Hourly, database only: frequent + daily + weekly tiers (design §4.10).
+job: forgejo-db
+schedule: "0 * * * *"               # hourly; jitter defaults to 6m
+upload:
+  skip_unchanged: true              # an idle database uploads about once a day
+  max_upload_age: 24h
+sources:
+  - name: db
+    type: mysql
+    host: db
+    database: forgejo
+    user: backup_ro                 # read-only user (SELECT, SHOW VIEW, TRIGGER, EVENT)
+    password_env: MYSQL_BACKUP_PASSWORD
+    flavor: mariadb                 # or mysql
+encryption:
+  recipients:                       # public keys only; the identity never goes on the host
+    - age1exampleprimaryxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+    - age1examplebreakglassxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+destination:
+  endpoint: https://s3.us-west-004.backblazeb2.com
+  region: us-west-004
+  tiers:
+    frequent:
+      bucket: backups-example-frequent
+      key_id_env: BL_FREQUENT_KEY_ID   # write-only key, prefix "forgejo-db/"
+      key_env: BL_FREQUENT_KEY
+    daily:
+      bucket: backups-example-daily
+      key_id_env: BL_DAILY_KEY_ID
+      key_env: BL_DAILY_KEY
+    weekly:
+      bucket: backups-example-weekly
+      key_id_env: BL_WEEKLY_KEY_ID
+      key_env: BL_WEEKLY_KEY
+report:                           # optional; omit to run without a server
+  url: https://backup-ledger.example.com
+  token_env: BL_REPORT_TOKEN

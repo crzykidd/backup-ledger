@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Delete {{ job.slug }}{% endblock %}
+{% block content %}
+<h1>Delete job {{ job.slug }}</h1>
+<p>This deletes the job, its report token and all of its run history from the server.
+It does not touch any backups in storage.</p>
+{% include "_errors.html" %}
+<form method="post" action="{{ url_for('ui.job_delete', slug=job.slug) }}" class="stack">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label for="confirm_slug">Type <code>{{ job.slug }}</code> to confirm</label>
+  <input id="confirm_slug" name="confirm_slug" autocomplete="off" required>
+  <button type="submit" class="danger">Delete job and history</button>
+</form>
+<p><a href="{{ url_for('ui.jobs') }}">Cancel</a></p>
+{% endblock %}

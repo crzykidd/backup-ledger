@@ -1,0 +1,63 @@
+# Komodo Core: its own nightly database export (the newest complete run folder) plus
+# Core's keys dir.
+#
+# UNVERIFIED until prototype check #14 (design §10): the layout below (run folders named
+# YYYY-MM-DD_HH-MM-SS, a COMPLETE marker written last, keys under /config/keys) comes from
+# Komodo's docs and source (v2.4) and one live install, and a full restore with
+# `km database restore` has not been proven. Check it, and a restore, before relying on it.
+#
+# Core writes its backups with mode 0600 as root, so the sidecar that uses this recipe runs
+# as root (compose `user: "0:0"`), with every source mount read-only (`:ro`) and no added
+# capabilities. The agent still holds only write-only bucket keys and no age identity, so
+# root here means "can read Core's files", not "can read or delete the off-site backups".
+# Like the `files` source, `dir` in folder mode fails the run on a file it cannot read.
+#
+# Core's /backups must be a host bind mount (for example ./backups:/backups). The bundled
+# compose files from Komodo's docs mount it from COMPOSE_KOMODO_BACKUPS_PATH, but an older
+# or hand-written compose file may not: then the run folders sit in the container's
+# writable layer, vanish when Core is recreated, and the sidecar cannot see them. Check
+# `docker inspect` for a /backups mount before you trust this recipe.
+#
+# Schedule the job after BOTH Core's database backup procedure (nightly at midnight in a
+# default setup) and its "Rotate server keys" procedure (05:00), for example
+# `schedule: "30 5 * * *"` in the job file. `max_age` (default 36h) turns a stopped Komodo
+# backup schedule into a failed backup-ledger job instead of a silently stale copy.
+#
+# Key rotation (checked against the Komodo source at 92fd75d, 2026-12-11): "Rotate server
+# keys" (RotateAllServerKeys / RotateServerKeys) rotates each Periphery's key pair and
+# stores the new public key in Core's Server records, so it lands in the database export.
+# It does not write core.key or encryption.key. Those only change through the separate
+# RotateCoreKeys and RotateEncryptionKey executions, which are not scheduled by default;
+# RotateEncryptionKey keeps the old key as `encryption.key.old`, which this recipe's keys
+# source also ships. If you schedule either execution, run this job after it.
+#   https://github.com/moghtech/komodo/blob/main/client/core/rs/src/api/execute/maintenance.rs
+#   https://github.com/moghtech/komodo/blob/main/bin/core/src/resource/server.rs
+#   https://github.com/moghtech/komodo/blob/main/docsite/docs/configuration/encryption.md
+# The Komodo docs advise keeping the database backup and the encryption key apart. Here
+# both land in one age-encrypted bundle, so whoever holds the age identity can read stored
+# secrets. Keep the identity offline, as always.
+name: komodo
+description: Komodo Core, its own nightly DB export (newest complete run folder) plus Core's keys.
+params:
+  backups_path: /source/backups   # read-only mount of Core's /backups (host bind mount)
+  keys_path: /source/keys         # read-only mount of Core's config keys dir
+  max_age: 36h
+sources:
+  - name: db
+    type: dir
+    path: ${backups_path}
+    select_type: dir
+    include: "????-??-??_??-??-??"
+    complete_marker: COMPLETE
+    max_age: ${max_age}
+  - name: keys
+    type: files
+    path: ${keys_path}
+restore_notes: |
+  Unverified until prototype check #14. Stop Core. Restore the keys first: copy sources/keys
+  back over Core's keys dir (encryption.key is required to decrypt stored secrets, and
+  Komodo refuses to start with a different key; core.key keeps Peripheries trusting Core;
+  encryption.key.old is only present after an encryption key rotation). Then copy
+  sources/db/<run folder>/ into Core's backups folder and run `km database restore`
+  against that folder (see Komodo's backup docs for the exact flags). Start Core, then
+  check that a Stack's secrets and environment decrypt.

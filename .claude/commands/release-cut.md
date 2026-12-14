@@ -9,8 +9,7 @@ Template from standards/release-prep-and-cut @ v1.1.0
 customised for backup-ledger:
 VERSION_FILE=VERSION, RELEASE_IMAGE_TAGS = ghcr.io/crzykidd/backup-ledger-agent and
 ghcr.io/crzykidd/backup-ledger-server, each :latest, :<semver>, :<major>.
-TBD (build phase): MAIN_CI_WORKFLOW, PUBLISH_WORKFLOW (fill with the workflow names
-once .github/workflows exist). Do not run this command before then.
+MAIN_CI_WORKFLOW=CI, PUBLISH_WORKFLOW=Publish images.
 -->
 
 # Release Cut
@@ -55,8 +54,8 @@ verify before tagging.
 Use `gh` to confirm the latest runs on `main` for this commit succeeded:
 
 1. `gh run list --branch main --limit 10` and confirm the most recent runs
-   for the release commit concluded `success` for BOTH `TBD (build phase): CI workflow name`
-   and `TBD (build phase): publish workflow name`.
+   for the release commit concluded `success` for BOTH `CI`
+   and `Publish images`.
 2. If a run is still in progress, tell the user to wait and STOP — do not tag
    a commit whose images may not exist yet.
 3. If a run failed, STOP and report which job failed.
@@ -90,7 +89,7 @@ Do not try to inline multi-line release notes.
 
 ## Step 6 — Verify the production build fired
 
-1. `gh run list --workflow "TBD (build phase): publish workflow name" --limit 3` and confirm a run
+1. `gh run list --workflow "Publish images" --limit 3` and confirm a run
    triggered by the `release` event for `v$ARGUMENTS` has started or
    succeeded.
 2. Report its status.

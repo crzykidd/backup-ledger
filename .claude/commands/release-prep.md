@@ -9,8 +9,8 @@ Template from standards/release-prep-and-cut @ v1.1.0
 customised for backup-ledger:
 VERSION_FILE=VERSION (one line, bare semver; both images read it), README badge
 version-<current>-blue, What's New = `## What's New`, archive dir docs/.
-TBD (build phase): DOCS_TO_SYNC beyond README/CHANGELOG, LOCAL_CHECKS (fill with the
-exact CI commands once .github/workflows exist). Do not run this command before then.
+LOCAL_CHECKS=ruff check . ; ruff format --check . ; pytest.
+TBD (build phase): DOCS_TO_SYNC beyond README/CHANGELOG.
 -->
 
 # Release Prep
@@ -178,7 +178,7 @@ For each long-form doc (TBD (build phase); at minimum check `docs/design.md` for
 ## Step 6 — Validate locally BEFORE committing
 
 Run the same checks CI will run, so a red PR is caught now. The minimum
-matrix is `TBD (build phase): the exact CI commands`; run each in order. If ANY check fails, STOP,
+matrix is `ruff check .`, `ruff format --check .`, `pytest`; run each in order. If ANY check fails, STOP,
 report exactly what failed, and do not commit.
 
 Also grep for version-string drift: confirm no stale `<old-version>`

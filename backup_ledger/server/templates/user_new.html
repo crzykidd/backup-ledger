@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}New user{% endblock %}
+{% block content %}
+<h1>New user</h1>
+<p>The user must change this initial password at first login.</p>
+{% include "_errors.html" %}
+<form method="post" action="{{ url_for('ui.user_new') }}" class="stack">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label for="username">Username</label>
+  <input id="username" name="username" value="{{ username }}" autocomplete="off" required>
+  <label for="role">Role</label>
+  <select id="role" name="role">
+    <option value="viewer"{% if role == 'viewer' %} selected{% endif %}>viewer (read-only)</option>
+    <option value="admin"{% if role == 'admin' %} selected{% endif %}>admin (users, jobs, tokens)</option>
+  </select>
+  <label for="password">Initial password (at least 12 characters)</label>
+  <input id="password" name="password" type="password" autocomplete="new-password" required>
+  <label for="confirm">Confirm password</label>
+  <input id="confirm" name="confirm" type="password" autocomplete="new-password" required>
+  <button type="submit">Create user</button>
+</form>
+{% endblock %}

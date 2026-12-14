@@ -1,0 +1,90 @@
+# Forgejo with two backup-ledger sidecars (design §4.10): an hourly database-only job
+# and a nightly full job. Each sidecar is one job with its own config, state volume,
+# write-only keys and report token. App and database services are minimal.
+#
+# The agent only makes outbound connections (to the bucket and to the server's report
+# URL); the server never connects to it. Its health endpoint listens inside the container
+# for the image's Docker HEALTHCHECK only: do not publish port 8080 or route to it.
+# Validate with: docker compose --env-file .env.example config --quiet
+services:
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:11
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      FORGEJO__database__DB_TYPE: mysql
+      FORGEJO__database__HOST: db:3306
+      FORGEJO__database__NAME: forgejo
+      FORGEJO__database__USER: forgejo
+      FORGEJO__database__PASSWD: ${DB_PASSWORD}
+    volumes:
+      - ./data:/data
+
+  db:
+    image: mariadb:11
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD}
+      MARIADB_USER: forgejo
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+      MARIADB_DATABASE: forgejo
+    volumes:
+      - db-data:/var/lib/mysql
+    # One-time setup for the backup user (grants UNVERIFIED until prototype check #7):
+    #   CREATE USER 'backup_ro'@'%' IDENTIFIED BY '<value of MYSQL_BACKUP_PASSWORD>';
+    #   GRANT SELECT, SHOW VIEW, TRIGGER, EVENT ON forgejo.* TO 'backup_ro'@'%';
+
+  # Hourly, database only: frequent + daily + weekly tiers.
+  backup-db:
+    image: ghcr.io/crzykidd/backup-ledger-agent:${BL_TAG:-0}
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      TZ: Etc/UTC
+      BL_CONFIG: /config/agent.yml
+      MYSQL_BACKUP_PASSWORD: ${MYSQL_BACKUP_PASSWORD}
+      BL_FREQUENT_KEY_ID: ${FORGEJO_DB_FREQUENT_KEY_ID}
+      BL_FREQUENT_KEY: ${FORGEJO_DB_FREQUENT_KEY}
+      BL_DAILY_KEY_ID: ${FORGEJO_DB_DAILY_KEY_ID}
+      BL_DAILY_KEY: ${FORGEJO_DB_DAILY_KEY}
+      BL_WEEKLY_KEY_ID: ${FORGEJO_DB_WEEKLY_KEY_ID}
+      BL_WEEKLY_KEY: ${FORGEJO_DB_WEEKLY_KEY}
+      BL_REPORT_TOKEN: ${FORGEJO_DB_REPORT_TOKEN}
+    volumes:
+      - ./backup-db/agent.yml:/config/agent.yml:ro
+      # A named volume starts out owned by the image's uid 10001, which this sidecar uses.
+      # If you switch to a bind mount, create the host dir first, owned by the sidecar's
+      # uid (Docker would create it as root and the agent could not write its state):
+      #   install -d -m 700 -o 10001 -g 10001 ./backup-db-state
+      - backup-db-state:/state
+
+  # Nightly full backup (recipe): database + data dir; daily + weekly tiers.
+  backup:
+    image: ghcr.io/crzykidd/backup-ledger-agent:${BL_TAG:-0}
+    restart: unless-stopped
+    # The files source must run as a uid that can read the data dir; it fails the run on
+    # any unreadable path (app.ini and the signing keys are mode 600). 1000:1000 is
+    # Forgejo's default uid/gid in the official image. Find yours with:
+    #   docker compose exec forgejo id git     (or: stat -c %u:%g ./data/gitea/conf/app.ini)
+    user: "1000:1000"
+    depends_on: [db]
+    environment:
+      TZ: Etc/UTC
+      BL_CONFIG: /config/agent.yml
+      MYSQL_BACKUP_PASSWORD: ${MYSQL_BACKUP_PASSWORD}
+      BL_DAILY_KEY_ID: ${FORGEJO_DAILY_KEY_ID}
+      BL_DAILY_KEY: ${FORGEJO_DAILY_KEY}
+      BL_WEEKLY_KEY_ID: ${FORGEJO_WEEKLY_KEY_ID}
+      BL_WEEKLY_KEY: ${FORGEJO_WEEKLY_KEY}
+      BL_REPORT_TOKEN: ${FORGEJO_REPORT_TOKEN}
+    volumes:
+      - ./backup/agent.yml:/config/agent.yml:ro
+      - ./data:/source/data:ro
+      # /state must exist on the host and be owned by the sidecar's uid (1000 here), or the
+      # agent refuses to start. Docker would otherwise create it as root:
+      #   install -d -m 700 -o 1000 -g 1000 ./backup-state
+      - ./backup-state:/state
+
+volumes:
+  db-data:
+  backup-db-state:

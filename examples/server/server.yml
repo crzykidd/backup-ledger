@@ -1,0 +1,38 @@
+# backup-ledger server config (design §6.1). Secrets are never written here: *_env
+# fields name environment variables. Report tokens are minted in the UI (Jobs → New job)
+# or with `backup-ledger-server token new --job <job>`; only their hashes are stored,
+# in the database.
+buckets:
+  - name: backups-example-daily
+    endpoint: https://s3.example.com
+    region: us-example-1
+    key_id_env: BL_LIST_DAILY_KEY_ID
+    key_env: BL_LIST_DAILY_KEY
+  - name: backups-example-weekly
+    endpoint: https://s3.example.com
+    region: us-example-1
+    key_id_env: BL_LIST_WEEKLY_KEY_ID
+    key_env: BL_LIST_WEEKLY_KEY
+defaults:
+  max_upload_age_limit: 48h       # the server uses min(reported max_upload_age, this)
+  overlap_alert_after: 3
+  verify_interval: 1h             # list every bucket this often (and ~30 s after each report)
+  realert_interval: 24h           # reminder while a problem persists
+history:
+  unchanged_days: 90
+  keep_days: 730
+jobs:                             # optional per-job overrides
+  forgejo-db:
+    grace: 15m
+alerts:
+  - type: ntfy
+    url: https://ntfy.example.com/backups
+    token_env: BL_NTFY_TOKEN
+  - type: webhook
+    url: https://hooks.example.com/backup-ledger
+    # Requests carry X-Backup-Ledger-Timestamp and X-Backup-Ledger-Signature =
+    # "sha256=" + HMAC-SHA256(secret, "<timestamp>.<raw body>"); reject timestamps more
+    # than 5 minutes from your clock (design §6.6). Test with: backup-ledger-server alerts test
+    secret_env: BL_WEBHOOK_SECRET
+health:
+  token_env: BL_HEALTH_TOKEN

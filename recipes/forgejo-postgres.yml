@@ -1,0 +1,61 @@
+# Forgejo on PostgreSQL: a plain-format dump plus the data directory.
+#
+# UNVERIFIED until prototype check #8 (design §10): the data-dir layout, the exclude
+# list and the restore notes below have not been proven against the official Forgejo
+# image. Check them, and a full restore, before relying on this recipe.
+#
+# Run the sidecar that uses this recipe as the uid that owns Forgejo's data dir (1000:1000
+# in the official image; compose `user: "1000:1000"`). The `files` source fails the run
+# if it cannot read a path, and app.ini and the signing keys are mode 600.
+#
+# `ssh/**` (the server's SSH host keys, root-owned, mode 700) is excluded by default. A
+# restore regenerates the host keys, so SSH clients see a changed host fingerprint. To
+# keep the keys, run the files sidecar as root and override `exclude` (restating the list
+# below) in the job's `overrides:`. To only add to this list, use `extra_exclude` in
+# `overrides.data` (it is appended; `exclude` replaces).
+name: forgejo-postgres
+description: Forgejo with a PostgreSQL database; pg_dump (read-only role) plus the data dir.
+params:
+  db_host: null            # required: the Postgres service name or host
+  database: forgejo
+  db_user: null            # required: a read-only role (e.g. one granted pg_read_all_data)
+  password_env: null       # required: NAME of the env var holding the role's password
+  pg_major: null           # required: pg_dump major to use (15, 16 or 17); >= server major
+  data_path: /source/data  # read-only mount of Forgejo's data dir
+example_params:            # used only to validate this recipe in CI
+  db_host: db
+  db_user: backup_ro
+  password_env: PG_BACKUP_PASSWORD
+  pg_major: "17"
+sources:
+  - name: db
+    type: postgres
+    host: ${db_host}
+    database: ${database}
+    user: ${db_user}
+    password_env: ${password_env}
+    pg_major: ${pg_major}
+    format: plain
+  - name: data
+    type: files
+    path: ${data_path}
+    exclude:
+      - "gitea/log/**"
+      - "gitea/queues/**"
+      - "gitea/indexers/**"
+      - "gitea/tmp/**"
+      - "ssh/**"
+restore_notes: |
+  Unverified until prototype check #8. Stop Forgejo. Create an empty database "${database}"
+  owned by Forgejo's database role and load sources/db/*.sql with
+  `psql -v ON_ERROR_STOP=1 -d ${database} -f <dump>.sql`. Copy sources/data back over
+  Forgejo's data directory and fix ownership to the uid Forgejo runs as. Start Forgejo last.
+  The SSH host keys (ssh/) are not backed up: Forgejo generates new ones on first start,
+  so SSH clients see a changed host key fingerprint and must accept it again. Users'
+  authorized keys (git/.ssh/authorized_keys) are in the backup; if they are missing or
+  stale, rebuild them from the database with site administration > "Update the
+  '.ssh/authorized_keys' file".
+  Empty directories are restored (as of this version). A bundle from an older agent may
+  lack the empty refs/heads and refs/tags of a bare repository; if git says "not a git
+  repository" for a restored git/repositories/<owner>/<repo>.git, run
+  `mkdir -p refs/heads refs/tags` inside it.

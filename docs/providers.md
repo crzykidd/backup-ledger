@@ -4,7 +4,7 @@
 
 - a bucket per tier with **object lock** and a **default retention**,
 - **lifecycle rules** that prune after the lock,
-- a **write-only** key per job and tier (agent),
+- a **write-only** key per job and per tier the job uses (agent),
 - a **list-only** key per bucket (server),
 - a **read** key for restores, minted when needed.
 
@@ -27,11 +27,14 @@ prototype checks ([design §10](design.md#10-roadmap-and-prototype-checks)).
 
 ### 1. Buckets
 
-Create one **private** bucket per tier (names are global; pick your own):
+Create one **private** bucket per tier (names are global; pick your own). `daily` and
+`weekly` are required; create `frequent` only if some job runs more often than daily,
+and `long` only for long-horizon data ([design §4.6](design.md#46-tiers-the-ladder)):
 
 | Bucket | Object Lock | Default retention |
 |---|---|---|
-| `backups-<you>-run` | enabled | 30 days, **governance** |
+| `backups-<you>-frequent` (optional, sub-daily jobs) | enabled | e.g. 3 days, **governance** |
+| `backups-<you>-daily` | enabled | 30 days, **governance** |
 | `backups-<you>-weekly` | enabled | 180 days, **compliance** |
 | `backups-<you>-long` (optional) | enabled | e.g. 2557 days (7 y), **compliance** |
 
@@ -50,7 +53,8 @@ On each bucket, one rule with prefix `""` (or one per job prefix, `forgejo/`, �
 
 | Bucket | `daysFromUploadingToHiding` | `daysFromHidingToDeleting` | `daysFromStartingToCancelingUnfinishedLargeFiles` |
 |---|---|---|---|
-| run | 30 | 1 | 1 |
+| frequent | 3 | 1 | 1 |
+| daily | 30 | 1 | 1 |
 | weekly | 180 | 1 | 1 |
 | long | 2557 | 1 | 1 |
 
@@ -60,6 +64,10 @@ wins; rules run daily; day values ≥ 1; lifecycle rules don't delete a locked v
 **Unverified:** whether a still-locked file is hidden on schedule (and deleted later) or
 left alone until the lock ends — prototype check 2.
 
+Keep the finest tier's lifecycle age (3 days for `frequent`, 30 for `daily`) well above
+the jobs' `max_upload_age` (default 24 h): an `unchanged` run points at the last
+upload in that tier, and the server checks the object is still current (design §6.3).
+
 ### 3. Keys
 
 Use *Application Keys → Add a New Application Key* (or `b2 key create`). The master key
@@ -67,11 +75,17 @@ can't be used with the S3 API anyway.
 
 | Key | Bucket | Name prefix | Capabilities | Holder |
 |---|---|---|---|---|
-| `<job>-run-write` | run | `<job>/` | `writeFiles` | agent |
+| `<job>-frequent-write` (only if the job uses `frequent`) | frequent | `<job>/` | `writeFiles` | agent |
+| `<job>-daily-write` | daily | `<job>/` | `writeFiles` | agent |
 | `<job>-weekly-write` | weekly | `<job>/` | `writeFiles` | agent |
-| `run-list`, `weekly-list` | each bucket | none | `listFiles` | server |
+| `<job>-long-write` (only if the job uses `long`) | long | `<job>/` | `writeFiles` | agent |
+| `frequent-list`, `daily-list`, `weekly-list`, `long-list` (one per bucket you created) | each bucket | none | `listFiles` | server |
 | restore | the bucket | optional `<job>/` | `listFiles`, `readFiles` | operator, short validity |
-| break-glass | run | none | `listFiles`, `deleteFiles`, `bypassGovernance` | operator, offline, mint only when needed |
+| break-glass | frequent or daily (the governance buckets) | none | `listFiles`, `deleteFiles`, `bypassGovernance` | operator, offline, mint only when needed |
+
+One write key per job per tier it uses: a nightly job gets two (`daily`, `weekly`), an
+hourly database job with `frequent` gets three. The key helper
+(`backup-ledger keys create --job <job> --tiers …`, design §7.4) creates exactly these.
 
 Facts (B2 capability docs): `writeFiles` allows upload, the large-file (multipart) calls
 and **`b2_hide_file`**; on the S3 API `PutObject` and the multipart calls need
@@ -103,7 +117,8 @@ apply only to names under the prefix, and list requests must use that prefix.
 ### Buckets
 
 Create one bucket per tier with **Object Lock enabled at creation** (this enables
-versioning). Set a default retention: run 30 days governance, weekly 180 days compliance.
+versioning). Set a default retention: `frequent` (if used) 3 days governance, `daily`
+30 days governance, `weekly` 180 days compliance.
 Block all public access.
 
 ### Lifecycle
@@ -123,7 +138,7 @@ Agent (per job, per tier bucket):
   "Statement": [{
     "Effect": "Allow",
     "Action": ["s3:PutObject"],
-    "Resource": "arn:aws:s3:::backups-example-run/forgejo/*"
+    "Resource": "arn:aws:s3:::backups-example-daily/forgejo/*"
   }]
 }
 ```
@@ -153,9 +168,10 @@ short-lived session.
 
 R2 "bucket locks" are **prefix-based rules** (up to 1,000 per bucket; longest retention
 wins on overlap), by age, by date, or indefinite. A lock blocks overwrite, delete and
-lifecycle removal. So one bucket can hold both tiers: lock rule `*/run/` 30 days, lock
-rule `*/weekly/` 180 days — **Unverified** whether rule prefixes can match a middle path
-segment; if not, use `run/<job>/…` key layout or two buckets. Add object lifecycle rules
+lifecycle removal. So one bucket can hold every tier: lock rule `*/daily/` 30 days, lock
+rule `*/weekly/` 180 days (and `*/frequent/` 3 days if used) — **Unverified** whether
+rule prefixes can match a middle path segment; if not, use a `daily/<job>/…` key layout
+or one bucket per tier. Add object lifecycle rules
 per prefix to delete after the lock.
 
 ### Tokens — the weak point
@@ -182,11 +198,11 @@ What that means here:
 
 Recipe shape (**untested**):
 
-- `mc mb --with-lock local/backups-run` (object lock requires versioning, which this
-  enables), `mc retention set --default GOVERNANCE 30d local/backups-run`; weekly bucket
-  with `COMPLIANCE 180d`.
-- ILM: `mc ilm rule add --expire-days 30 --noncurrent-expire-days 1 local/backups-run`.
-- Agent policy: `s3:PutObject` on `arn:aws:s3:::backups-run/<job>/*`, attached to a
+- `mc mb --with-lock local/backups-daily` (object lock requires versioning, which this
+  enables), `mc retention set --default GOVERNANCE 30d local/backups-daily`; weekly
+  bucket with `COMPLIANCE 180d`; a `frequent` bucket with `GOVERNANCE 3d` if used.
+- ILM: `mc ilm rule add --expire-days 30 --noncurrent-expire-days 1 local/backups-daily`.
+- Agent policy: `s3:PutObject` on `arn:aws:s3:::backups-daily/<job>/*` (one per tier), attached to a
   per-job user or service account. Server policy: `s3:ListBucket`,
   `s3:ListBucketVersions`.
 

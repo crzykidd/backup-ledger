@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}backup-ledger{% endblock %} · backup-ledger</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="{{ url_for('ui.jobs') }}">backup-ledger</a>
+    {% if current_user %}
+    <nav aria-label="Main">
+      <a href="{{ url_for('ui.jobs') }}">Jobs</a>
+      <a href="{{ url_for('ui.buckets') }}">Buckets</a>
+      <a href="{{ url_for('ui.alerts') }}">Alerts</a>
+      {% if current_user.is_admin %}<a href="{{ url_for('ui.users') }}">Users</a>{% endif %}
+      <a href="{{ url_for('ui.password') }}">Password</a>
+      <form class="inline" method="post" action="{{ url_for('ui.logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="link">Log out ({{ current_user.username }})</button>
+      </form>
+    </nav>
+    {% endif %}
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

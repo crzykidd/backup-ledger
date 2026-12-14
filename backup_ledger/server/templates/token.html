@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Report token for {{ job.slug }}{% endblock %}
+{% block content %}
+<h1>Report token for {{ job.slug }}</h1>
+{% if rotated %}<p class="notice">The previous token stopped working just now.</p>{% endif %}
+<p><strong>This is the only time the token is shown.</strong> The server keeps only its
+SHA-256 hash. Put this line in the agent's <code>.env</code>:</p>
+<label for="envline">Agent <code>.env</code> line</label>
+<textarea id="envline" class="secret" rows="2" readonly>BL_REPORT_TOKEN={{ token }}</textarea>
+<p><a href="{{ url_for('ui.jobs') }}">Back to jobs</a></p>
+{% endblock %}

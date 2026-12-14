@@ -1,0 +1,26 @@
+# A `command` source: an operator script for an app none of the primitives cover.
+job: example-app
+schedule: "45 2 * * *"
+sources:
+  - name: export
+    type: command
+    run: /scripts/backup.sh
+    timeout: 30m
+    env: [APP_API_KEY]              # the only env var the script receives (besides BL_*)
+    restore_notes: |
+      Upload export/*.zip in the app's Settings -> Backup -> Restore.
+encryption:
+  recipients:
+    - age1exampleprimaryxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+destination:
+  endpoint: https://s3.us-west-004.backblazeb2.com
+  region: us-west-004
+  tiers:
+    daily:
+      bucket: backups-example-daily
+      key_id_env: BL_DAILY_KEY_ID      # write-only key, prefix "example-app/"
+      key_env: BL_DAILY_KEY
+    weekly:
+      bucket: backups-example-weekly
+      key_id_env: BL_WEEKLY_KEY_ID
+      key_env: BL_WEEKLY_KEY

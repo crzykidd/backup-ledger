@@ -22,14 +22,21 @@ one Python package, two images (`ghcr.io/crzykidd/backup-ledger-agent`,
 - **No Docker socket and no `docker exec`** in the agent, ever.
 - **A backup must never fail because the server is down.** Reports are best-effort,
   queued and retried.
-- **Verify provider behaviour, don't assume it.** Anything in `docs/providers.md` marked
-  *unverified* needs a prototype check before code relies on it.
-- Stack (proposed, confirmed in the build phase): Python 3.12+, ruff, pydantic, pytest.
+- **Verify provider behaviour, don't assume it.** Anything in `docs/providers.md` or the
+  design marked *unverified* stays flagged **pending** until its prototype check (or
+  real-world use, e.g. `keycheck` output) confirms it. Pending checks are tracked and
+  surfaced, but they don't block backups or releases (maintainer decision 2026-12-13).
+  Never remove an *unverified* marker without recording the evidence in
+  `docs/decisions.md`.
+- Stack (confirmed 2026-12-13): Python 3.12+, pydantic v2, `boto3`, the `age` binary,
+  `croniter`, hatchling, ruff, pytest; Debian-slim image with PGDG `pg_dump` 15-17 and a
+  MariaDB client.
   `VERSION` holds the bare semver for both images. `CHANGELOG.md` follows Keep a
   Changelog; every operator-visible change gets an `[Unreleased]` entry in the same
   commit. Non-obvious calls go in `docs/decisions.md`, newest at top.
-- Layout (planned, see design §Repo layout): `backup_ledger/{common,agent,server}/`,
-  `docker/agent.Dockerfile`, `docker/server.Dockerfile`, `examples/`, `tests/`, `docs/`.
+- Layout (see design §3): `backup_ledger/{common,agent,agent/sources,ops,server}/`
+  (`server/` arrives in 0.2), `recipes/`, `docker/agent.Dockerfile`,
+  `docker/server.Dockerfile`, `examples/`, `tests/`, `docs/`.
 
 ## Standards
 

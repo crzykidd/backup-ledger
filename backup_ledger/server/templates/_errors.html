@@ -1,0 +1,5 @@
+{% if errors %}
+<div class="errors" role="alert">
+  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}

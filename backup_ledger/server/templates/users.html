@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Users{% endblock %}
+{% block content %}
+<h1>Users</h1>
+<p><a class="button" href="{{ url_for('ui.user_new') }}">New user</a></p>
+{% include "_errors.html" %}
+<table>
+  <thead>
+    <tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">State</th>
+      <th scope="col">Last login</th><th scope="col">Actions</th></tr>
+  </thead>
+  <tbody>
+  {% for u in users %}
+    <tr>
+      <td>{{ u.username }}</td>
+      <td>{{ u.role }}</td>
+      <td>{{ 'disabled' if u.disabled else 'active' }}{% if u.must_change_password %}, must change password{% endif %}</td>
+      <td>{{ u.last_login_at.strftime('%Y-%m-%d %H:%M UTC') if u.last_login_at else '—' }}</td>
+      <td class="actions">
+        <form class="inline" method="post" action="{{ url_for('ui.user_action', name=u.username, action='role') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="role" value="{{ 'viewer' if u.role == 'admin' else 'admin' }}">
+          <button type="submit">Make {{ 'viewer' if u.role == 'admin' else 'admin' }}</button>
+        </form>
+        <form class="inline" method="post" action="{{ url_for('ui.user_action', name=u.username, action='enable' if u.disabled else 'disable') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit">{{ 'Enable' if u.disabled else 'Disable' }}</button>
+        </form>
+        <form class="inline" method="post" action="{{ url_for('ui.user_action', name=u.username, action='force-password-change') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit">Force password change</button>
+        </form>
+        <form class="inline" method="post" action="{{ url_for('ui.user_action', name=u.username, action='revoke-sessions') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit">Revoke sessions</button>
+        </form>
+        <form class="inline" method="post" action="{{ url_for('ui.user_action', name=u.username, action='delete') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="danger">Delete</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

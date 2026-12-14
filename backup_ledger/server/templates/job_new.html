@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}New job{% endblock %}
+{% block content %}
+<h1>New job</h1>
+<p>The name must match the agent's <code>job:</code> (lowercase letters, digits and
+<code>-</code>, up to 64). Creating the job mints its report token, shown once.</p>
+{% include "_errors.html" %}
+<form method="post" action="{{ url_for('ui.job_new') }}" class="stack">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label for="slug">Job name</label>
+  <input id="slug" name="slug" value="{{ slug }}" pattern="[a-z0-9][a-z0-9\-]*" maxlength="64" required>
+  <button type="submit">Create job and mint token</button>
+</form>
+{% endblock %}
