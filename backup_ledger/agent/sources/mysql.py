@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -49,38 +50,64 @@ def _client_path(ctx: SourceContext) -> str:
     return f"{override}:{base}" if override else base
 
 
+@dataclass(frozen=True)
+class MysqlConnection:
+    """Tools, environment and connection arguments shared by ``collect`` and ``check``."""
+
+    dump_tool: str
+    client: str
+    env: dict[str, str]
+    conn: list[str]
+    secrets: list[str]
+
+
+def mysql_connection(cfg: MysqlSource, ctx: SourceContext) -> MysqlConnection:
+    password = ctx.environ.get(cfg.password_env)
+    if password is None:
+        raise SourceError(f"environment variable {cfg.password_env} is not set")
+    dump_tool = MysqlPrimitive._resolve_dump_tool(cfg, ctx)
+    client = MysqlPrimitive._resolve_client(dump_tool, ctx)
+    env = tool_env({"MYSQL_PWD": password}, path=_client_path(ctx))
+    conn = [f"--host={cfg.host}", f"--port={cfg.port}", f"--user={cfg.user}"]
+    return MysqlConnection(dump_tool, client, env, conn, [password])
+
+
+def write_client_options(tmp: Path) -> Path:
+    """Connection options in a mode-600 file keep them out of argv (the password travels
+    in ``MYSQL_PWD``)."""
+    opts = tmp / "client.cnf"
+    opts.write_text("[client]\nprotocol=tcp\n")
+    opts.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    return opts
+
+
+def dump_argv(my: MysqlConnection, cfg: MysqlSource, opts: Path, *extra: str) -> list[str]:
+    return [
+        my.dump_tool,
+        f"--defaults-file={opts}",
+        *my.conn,
+        *DUMP_FLAGS,
+        *cfg.extra_args,
+        *extra,
+        cfg.database,
+    ]
+
+
 class MysqlPrimitive(SourcePrimitive):
     type_name: ClassVar[str] = "mysql"
     config_model: ClassVar[type[MysqlSource]] = MysqlSource
 
     def collect(self, config: Any, staging_dir: Path, ctx: SourceContext) -> CollectResult:
         cfg: MysqlSource = config
-        password = ctx.environ.get(cfg.password_env)
-        if password is None:
-            raise SourceError(f"environment variable {cfg.password_env} is not set")
-        dump_tool = self._resolve_dump_tool(cfg, ctx)
-        client = self._resolve_client(dump_tool, ctx)
-        secrets = [password]
-        env = tool_env({"MYSQL_PWD": password}, path=_client_path(ctx))
-        conn = [f"--host={cfg.host}", f"--port={cfg.port}", f"--user={cfg.user}"]
+        my = mysql_connection(cfg, ctx)
+        dump_tool, client, env, conn, secrets = my.dump_tool, my.client, my.env, my.conn, my.secrets
 
         server_version = self._server_version(client, conn, env, secrets)
 
         out = staging_dir / f"{cfg.database}.sql"
         with private_tempdir() as tmp:
-            # Connection options in a mode-600 file keep them out of argv; the password
-            # itself travels in MYSQL_PWD.
-            opts = tmp / "client.cnf"
-            opts.write_text("[client]\nprotocol=tcp\n")
-            opts.chmod(stat.S_IRUSR | stat.S_IWUSR)
-            argv = [
-                dump_tool,
-                f"--defaults-file={opts}",
-                *conn,
-                *DUMP_FLAGS,
-                *cfg.extra_args,
-                cfg.database,
-            ]
+            opts = write_client_options(tmp)
+            argv = dump_argv(my, cfg, opts)
             res = run_process(argv, env=env, timeout=DUMP_TIMEOUT_S, stdout_path=out)
         name = Path(dump_tool).name
         if res.timed_out:

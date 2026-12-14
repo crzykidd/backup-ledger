@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Docs: bind-mount `/state` ownership, running the `files` sidecar as the app's uid, and
   that the health endpoint needs no published port (README, design §4, example composes).
 
+- `backup-ledger-agent check [--source NAME]`: a read-only preflight for every source
+  (design §4.12). Postgres and MySQL/MariaDB sources connect with the configured role,
+  compare the dump client's version with the server's and prove dump-level access;
+  SQLite sources open read-only and pass `quick_check`; `files` and `dir` sources walk
+  the tree with the source's exclude logic and list every file the agent's uid can't
+  read; `command` sources check the script exists and is executable. Exit `0` all OK, `3`
+  warnings only, `1` any failure. Writes nothing.
 - README install section (image tags, prerequisites, pip install from git) and an
   examples table; example compose files take the image tag from `BL_TAG` (default
   `dev` until `v0.1.0`).

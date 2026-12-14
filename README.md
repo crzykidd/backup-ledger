@@ -130,7 +130,10 @@ sidecar and its `agent.yml`. In short:
 2. Create the tier buckets and a write-only key per tier ([providers](docs/providers.md)),
    and pass them to the sidecar as `BL_<TIER>_KEY_ID` / `BL_<TIER>_KEY`.
 3. `backup-ledger-agent config validate`, then `backup-ledger-agent keycheck` (every tier
-   key must come back write-only), then `backup-ledger-agent run --once`.
+   key must come back write-only), then `backup-ledger-agent check` (each source is
+   reachable and readable: database login and grants, client version, files the agent's
+   uid can't read), then `backup-ledger-agent run --once`. Run `check` again after
+   rotating a database password or changing a role's grants.
 4. Run `serve` (the image default) for the built-in schedule, or `run --once` from
    cron or a systemd timer.
 

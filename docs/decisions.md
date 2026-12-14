@@ -35,6 +35,34 @@ top. One entry per decision. The why and what was rejected, not the diff.
   by name; an unreadable selected file already errors the run); the security model is
   unchanged: no new agent rights.
 
+## 2026-12-13 — `check` preflight: how each source is probed
+
+- **What.** `backup-ledger-agent check` (design §4.12) probes sources read-only.
+  - **Postgres: `psql`, one query.** The image already ships `psql` beside `pg_dump` in
+    `/usr/lib/postgresql/<major>/bin/`, and the source already runs it for the version
+    check, so no Dockerfile change. One `psql` call returns the server version and the
+    count (and first five names) of user tables and sequences the role cannot `SELECT`,
+    using `has_table_privilege` / `has_sequence_privilege`. Those honour superuser and
+    `pg_read_all_data`, work on every supported server version (the role-membership test
+    needs PostgreSQL 14+), and exercise exactly the privilege `pg_dump` reads data with.
+    Rejected: `pg_dump --schema-only`, which needs only catalog access and passes for a
+    role that can't read any row.
+  - **MySQL/MariaDB: the real dump with `--where=1=0` to `/dev/null`.** Parsing
+    `SHOW GRANTS` is fragile (roles, wildcards, partial revokes); running the actual
+    command (same flags, `extra_args`, connection file) with every row filtered out asks
+    the server the only question that matters, and covers SELECT, SHOW VIEW, TRIGGER,
+    EVENT and routines. Rejected: grant parsing.
+  - **Shared setup.** `postgres.py` and `mysql.py` expose `pg_connection` /
+    `mysql_connection` (tools, env, connection args) used by both `collect` and `check`;
+    dump behaviour is unchanged.
+  - **Optional parallel fields.** `allow_unreadable` and `extra_exclude` (issues #2-#6)
+    are read with `getattr(..., [])`, so `check` works before and after those land.
+  - **Exit codes.** `0` OK, `3` warnings only (as `keycheck`), `1` any FAIL, `2` bad
+    config or unknown `--source`.
+- **Known limit.** The Postgres check ignores `extra_args` schema/table filters, so a
+  role deliberately limited to some schemas must be granted what the check reads, or the
+  check will report a FAIL the real dump would not hit.
+
 ---
 
 ## 2026-12-13 — Server verification and alerting: acknowledgement, windows and the worker

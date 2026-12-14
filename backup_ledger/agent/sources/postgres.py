@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -36,26 +37,43 @@ def pg_bin_dir(pg_major: int, ctx: SourceContext) -> Path:
     return Path(override) if override else Path(DEFAULT_BIN_ROOT) / str(pg_major) / "bin"
 
 
+@dataclass(frozen=True)
+class PgConnection:
+    """Tools, environment and connection arguments shared by ``collect`` and ``check``."""
+
+    pg_dump: Path
+    psql: Path
+    env: dict[str, str]
+    conn: list[str]
+    secrets: list[str]
+
+
+def pg_connection(cfg: PostgresSource, ctx: SourceContext) -> PgConnection:
+    """Resolve the tools for ``cfg.pg_major`` and build the connection env and arguments."""
+    password = ctx.environ.get(cfg.password_env)
+    if password is None:
+        raise SourceError(f"environment variable {cfg.password_env} is not set")
+    bin_dir = pg_bin_dir(cfg.pg_major, ctx)
+    pg_dump, psql = bin_dir / "pg_dump", bin_dir / "psql"
+    for tool in (pg_dump, psql):
+        if not tool.is_file():
+            raise SourceError(f"{tool.name} for PostgreSQL {cfg.pg_major} not found")
+    env = tool_env(
+        {"PGPASSWORD": password, "PGCONNECT_TIMEOUT": CONNECT_TIMEOUT_S},
+        path=f"{bin_dir}:/usr/bin:/bin",
+    )
+    conn = ["-h", cfg.host, "-p", str(cfg.port), "-U", cfg.user, "--no-password"]
+    return PgConnection(pg_dump, psql, env, conn, [password])
+
+
 class PostgresPrimitive(SourcePrimitive):
     type_name: ClassVar[str] = "postgres"
     config_model: ClassVar[type[PostgresSource]] = PostgresSource
 
     def collect(self, config: Any, staging_dir: Path, ctx: SourceContext) -> CollectResult:
         cfg: PostgresSource = config
-        password = ctx.environ.get(cfg.password_env)
-        if password is None:
-            raise SourceError(f"environment variable {cfg.password_env} is not set")
-        bin_dir = pg_bin_dir(cfg.pg_major, ctx)
-        pg_dump, psql = bin_dir / "pg_dump", bin_dir / "psql"
-        for tool in (pg_dump, psql):
-            if not tool.is_file():
-                raise SourceError(f"{tool.name} for PostgreSQL {cfg.pg_major} not found")
-        secrets = [password]
-        env = tool_env(
-            {"PGPASSWORD": password, "PGCONNECT_TIMEOUT": CONNECT_TIMEOUT_S},
-            path=f"{bin_dir}:/usr/bin:/bin",
-        )
-        conn = ["-h", cfg.host, "-p", str(cfg.port), "-U", cfg.user, "--no-password"]
+        pg = pg_connection(cfg, ctx)
+        pg_dump, psql, env, conn, secrets = pg.pg_dump, pg.psql, pg.env, pg.conn, pg.secrets
 
         server_num = self._server_version_num(psql, conn, cfg, env, secrets)
         server_major = server_num // 10000

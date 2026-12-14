@@ -65,6 +65,12 @@ def build_parser() -> argparse.ArgumentParser:
         "keycheck", help="check that each tier's write key is write-only; exit 3 on warnings"
     )
     _config_arg(keycheck)
+    check = sub.add_parser(
+        "check",
+        help="read-only preflight of the sources; exit 3 on warnings, 1 on failures",
+    )
+    check.add_argument("--source", metavar="NAME", help="check only this source")
+    _config_arg(check)
     health = sub.add_parser("healthcheck", help="exit 0 if the running agent is healthy")
     _config_arg(health)
     sub.add_parser("version", help="print the version")
@@ -156,6 +162,25 @@ def _cmd_keycheck(config: AgentConfig) -> int:
     return EXIT_OK
 
 
+def _cmd_check(config: AgentConfig, only: str | None) -> int:
+    from backup_ledger.agent.check import FAIL, WARN, check_sources, exit_status, format_result
+
+    try:
+        results = check_sources(config, os.environ, only=only, state_dir=state_dir_from_env())
+    except KeyError:
+        print(f"no source named '{only}' in the config", file=sys.stderr)
+        return EXIT_CONFIG
+    for result in results:
+        for line in format_result(result):
+            print(line)
+    counts = {s: sum(r.status == s for r in results) for s in ("OK", WARN, FAIL)}
+    print(f"{counts['OK']} ok, {counts[WARN]} warning(s), {counts[FAIL]} failure(s)")
+    status = exit_status(results)
+    if status == FAIL:
+        return EXIT_FAILED
+    return EXIT_KEYCHECK_WARNINGS if status == WARN else EXIT_OK
+
+
 def _cmd_healthcheck(args: argparse.Namespace) -> int:
     from backup_ledger.agent.health import healthcheck_cli
 
@@ -205,6 +230,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_run(config)
     if args.command == "keycheck":
         return _cmd_keycheck(config)
+    if args.command == "check":
+        return _cmd_check(config, args.source)
     if args.command == "serve":
         from backup_ledger.agent.service import serve
 

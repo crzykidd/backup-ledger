@@ -1019,6 +1019,51 @@ The command prints each warning and exits `3` if there were any, else prints
 `all write keys are write-only (N tiers, M calls denied)` and exits `0`. It is evidence
 about the key, not a substitute for the provider-side restriction (prototype check #1).
 
+### 4.12 Source preflight (`check`)
+
+`backup-ledger-agent check [--source NAME]` is `keycheck` for the sources: a read-only
+preflight so a wrong host, role, password or grant, a too-old client, or files the
+agent's uid can't read show up before the first `run --once` (or after a password
+rotation) instead of in a failed or incomplete backup. It writes nothing: no staging, no
+state, no uploads, no reports, no bucket calls. Per source it prints one line,
+`OK|WARN|FAIL: <name> (<type>): <summary>`, plus indented detail lines, then a count line.
+Exit `0` if every source is OK, `3` if there were only warnings (as `keycheck`), `1` if
+any source failed, `2` for a bad config or an unknown `--source`. Secret values are
+redacted from every line.
+
+- **postgres.** One `psql` call with the source's own role, using the `psql` of the
+  configured `pg_major`. It reports the server version, the selected `pg_dump` major
+  (**FAIL** if older than the server), and counts the user tables, partitioned tables,
+  materialized views and sequences the role cannot read (`has_table_privilege` /
+  `has_sequence_privilege`, which already honour superuser and `pg_read_all_data`).
+  Any unreadable object is a **FAIL**; the first five are named. `extra_args` schema
+  filters are not applied, so a role limited to some schemas must be granted what the
+  check reads or the check will fail; an empty database is a **WARN**.
+- **mysql / mariadb.** Connects with the `mysql`/`mariadb` client and reads
+  `SELECT VERSION()`, then runs the *real* dump command line with `--where=1=0` to
+  `/dev/null`: the same flags (`--single-transaction --routines --triggers --events`) and
+  `extra_args`, with every row filtered out. That proves the SELECT, SHOW VIEW, TRIGGER,
+  EVENT and routine access a dump needs without reading data. A failed dump is a
+  **FAIL** with its redacted stderr. A dump tool of an older major than the server is a
+  **FAIL**; an older minor, or MySQL and MariaDB mixed, is a **WARN**.
+- **sqlite.** The file exists and is readable, opens through a read-only URI, and passes
+  `PRAGMA quick_check`.
+- **files.** Walks the tree with the same traversal and exclude logic as the source
+  (`exclude`, plus `extra_exclude` when the source has it), opening each file without
+  reading it. It reports the readable file and byte counts and lists unreadable paths
+  (the first 20, then a count). An unreadable path is a **FAIL** unless it matches
+  `allow_unreadable` (when the source has it), which makes it a **WARN**. Paths are
+  printed to the terminal only; they never go to logs or reports.
+- **dir.** The path exists, at least one file matches `include` and is older than
+  `min_age`, and the file(s) the next run would ship are readable (for `new_since_last`
+  this reads, never writes, the source's marker).
+- **command.** The script must exist and be executable and every `env` name must be set
+  (**FAIL** otherwise). The script is never run, so a passing command source is still a
+  **WARN**: "not checked: command sources are only exercised by a real run".
+
+`check` is evidence about access, not a substitute for a real run and a restore test
+(§7.0).
+
 ---
 
 ## 5. Report API
@@ -1915,8 +1960,11 @@ with the exact key capabilities the design uses. Record results in
    layout in the official image, which subfolders are safe to exclude (logs, queues,
    indexers, tmp), and that each variant (`forgejo-postgres`: `pg_dump` + data dir;
    `forgejo-mysql`: `mysqldump`/`mariadb-dump` + data dir) restores into a working
-   instance by following the manual restore procedure (§7.0). Repeat for Gitea before a
-   later `gitea-*` recipe ships.
+   instance by following the manual restore procedure (§7.0), including the mode-600
+   files (`gitea/conf/app.ini`, `gitea/jwt/`): run the files sidecar as Forgejo's uid,
+   confirm `backup-ledger-agent check` reports no unreadable paths, and confirm `ssh/**`
+   is the only exclusion needed for a non-root sidecar. Repeat for Gitea before a later
+   `gitea-*` recipe ships.
 9. **`command` source isolation in the agent image**: from a test script, reading
    `/proc/1/environ`, `/proc/<agent pid>/environ` and `/proc/<agent pid>/mem` fails; the
    script's `env` shows only the allowed variables; a timeout kills grandchildren of the
@@ -1939,7 +1987,7 @@ with the exact key capabilities the design uses. Record results in
 
 | Version | Scope | First user |
 |---|---|---|
-| **0.1** | Agent: `postgres`, `mysql`, `sqlite`, `files`, `dir`, `command` sources; source registry (entry points); recipe loading and the 0.1 recipes (`forgejo-postgres`, `forgejo-mysql`); manifest + `content_hash`; **skip-unchanged** with `max_upload_age`; the **tier ladder** (`frequent` / `daily` / `weekly` / `long`) with due tiers; `age`; S3 `PutObject` (B2 reference); local keep-N; `/healthz` + `/status`; built-in scheduler (interval-scaled jitter, overlap recording) + `run --once`; report outbox (sends if `report.url` is set, server not required). CI per the code-checkin standard for the agent image, including recipe validation. No `restore` command: restores follow the manual procedure (§7.0). | A Forgejo stack on Postgres (an hourly `forgejo-db` job plus a nightly full `forgejo` job); a Forgejo-on-MySQL test stack validates the `mysql` recipe |
+| **0.1** | Agent: `postgres`, `mysql`, `sqlite`, `files`, `dir`, `command` sources; source registry (entry points); recipe loading and the 0.1 recipes (`forgejo-postgres`, `forgejo-mysql`); manifest + `content_hash`; **skip-unchanged** with `max_upload_age`; the **tier ladder** (`frequent` / `daily` / `weekly` / `long`) with due tiers; `age`; S3 `PutObject` (B2 reference); local keep-N; `keycheck` (§4.11) and the `check` source preflight (§4.12); state-dir startup check; `/healthz` + `/status`; built-in scheduler (interval-scaled jitter, overlap recording) + `run --once`; report outbox (sends if `report.url` is set, server not required). CI per the code-checkin standard for the agent image, including recipe validation. No `restore` command: restores follow the manual procedure (§7.0). | A Forgejo stack on Postgres (an hourly `forgejo-db` job plus a nightly full `forgejo` job); a Forgejo-on-MySQL test stack validates the `mysql` recipe |
 | **0.2** | Server: local accounts with a hardened first-run setup (§6.1), report API, jobs and report tokens minted in the UI/CLI (hashes in the database), bucket verification with list-only keys, **accounting for `unchanged` runs** (verified-unchanged, inconsistency alert, `stale`, per-tier upload-interval checks), missed-run detection with interval-scaled grace and overlap alerts, read-only jobs/job/run pages (last change / last upload, collapsed `unchanged` history), run-history retention, `backup-ledger-server token new`, per-job + overall health endpoints, webhook + ntfy alerts. Server image + Alembic. | Same jobs, now reporting |
 | **0.3** | `http` source; `restore` command (+ `--local`); the key helper (`backup-ledger keys create`, B2); optional `local_dir` second destination; restore-test tracking | Apps that need `http` (e.g. *arr API-triggered backups), document stacks |
 | **Later** | Several jobs (or schedules) in one agent config (decision 13); a TOTP second factor, then OIDC; PVE/PBS notification webhooks so guest backups show in the same table; more provider recipes tested (S3, R2, MinIO) and in the key helper; server-side size-anomaly checks | — |
