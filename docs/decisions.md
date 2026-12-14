@@ -5,6 +5,38 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ---
 
+## 2026-12-13 — Unreadable files fail the run; `extra_exclude`; Forgejo `ssh/**` excluded
+
+- **What.**
+  - A `files` source that cannot read a file or directory raises `SourceError` (run
+    `failed`, exit 1) naming the count and the first five relative paths. Paths matching
+    the new `allow_unreadable` globs (same matching as `exclude`) are skipped with a
+    warning. The other warnings (changed, special, other filesystem) stay warnings.
+    Broken symlinks and files that vanish mid-copy count as "changed", not unreadable.
+  - Lists in recipe `overrides:` still replace. To add to a `files` exclude list there is
+    a new `extra_exclude` field, folded into `exclude` when the config loads, so
+    `config show` prints one effective list.
+  - `forgejo-postgres` and `forgejo-mysql` exclude `ssh/**` by default; the restore notes
+    say a restore regenerates the host keys. `git/.ssh` stays (readable by Forgejo's uid;
+    `authorized_keys` can also be rebuilt from the database).
+  - Startup (`run --once`, `serve`) checks the state dir is writable; `config validate`
+    does not, since it may run elsewhere.
+- **Why.** The first deployment ran as uid 10001, could not read Forgejo's mode-600
+  `app.ini` and signing keys, and still reported success: a plausible bundle that cannot
+  decrypt stored secrets. Failing loudly is the safe default; an operator who really
+  wants to skip a path says so. Copying root-owned private host keys off-site is rarely
+  wanted, and the keys regenerate harmlessly.
+- **Rejected.** A `partial` run status (new status across the report API, server UI and
+  alerts for a case a plain failure already covers). `exclude+:` suffix keys (a second
+  config syntax, awkward in YAML and for the schema) and a `${recipe}` placeholder
+  (substitution inside lists). Recipe `required_paths` (#2 proposal) and a
+  `sourcecheck` preflight are left to the `check` subcommand work (#7).
+- **Not changed.** `dir` has no `exclude` and its read path is unchanged (it ships files
+  by name; an unreadable selected file already errors the run); the security model is
+  unchanged: no new agent rights.
+
+---
+
 ## 2026-12-13 — Server verification and alerting: acknowledgement, windows and the worker
 
 - **What.** The server's verification (0.2, S3) makes these calls; details are in design

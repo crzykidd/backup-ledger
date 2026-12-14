@@ -13,7 +13,12 @@ Exclude semantics (``exclude`` globs, matched against POSIX paths relative to ``
 - A trailing ``/`` matches directories only.
 - An excluded directory is not entered.
 
-Ownership is not preserved; mode bits and mtimes are. File names are never logged.
+``allow_unreadable`` globs use the same matching. A file or directory that cannot be read
+fails the run (``SourceError``) unless it matches ``allow_unreadable``, in which case it is
+skipped with a warning. The error names the count and the first few relative paths so the
+operator can fix the sidecar's ``user:``; other messages never carry file names.
+
+Ownership is not preserved; mode bits and mtimes are.
 """
 
 from __future__ import annotations
@@ -34,6 +39,8 @@ from backup_ledger.agent.sources.base import (
     hash_tree,
 )
 from backup_ledger.common.config import FilesSource
+
+MAX_NAMED_UNREADABLE = 5
 
 
 @lru_cache(maxsize=256)
@@ -107,7 +114,8 @@ class _Copier:
         self.bytes = 0
         self.symlinks: list[dict[str, str]] = []
         self.changed = 0
-        self.denied = 0
+        self.denied: list[str] = []  # relative paths that could not be read
+        self.allowed_denied = 0
         self.other_fs = 0
         self.skipped_special = 0
         self.seen_dirs: set[tuple[int, int]] = set()
@@ -120,7 +128,7 @@ class _Copier:
         try:
             entries = sorted(os.scandir(src), key=lambda e: e.name)
         except PermissionError:
-            self.denied += 1
+            self.note_denied(rel.rstrip("/"), True)
             entries = []
         for entry in entries:
             self.copy_entry(entry, dst / entry.name, f"{rel}{entry.name}")
@@ -152,22 +160,31 @@ class _Copier:
             return
         try:
             st = os.stat(entry.path)
+        except PermissionError:
+            self.note_denied(rel, False)
+            return
         except OSError:
-            self.denied += 1  # broken symlink or vanished file
+            self.changed += 1  # broken symlink or vanished file
             return
         if not stat.S_ISREG(st.st_mode):
             self.skipped_special += 1
             return
-        self.copy_file(entry.path, dst)
+        self.copy_file(entry.path, dst, rel)
 
-    def copy_file(self, src: str, dst: Path) -> None:
+    def note_denied(self, rel: str, is_dir: bool) -> None:
+        if is_excluded(rel, is_dir, self.cfg.allow_unreadable):
+            self.allowed_denied += 1
+        else:
+            self.denied.append(rel)
+
+    def copy_file(self, src: str, dst: Path, rel: str) -> None:
         for attempt in (1, 2):
             try:
                 before = _stat_sig(src)
                 shutil.copyfile(src, dst)
                 after = _stat_sig(src)
             except PermissionError:
-                self.denied += 1
+                self.note_denied(rel, False)
                 return
             except FileNotFoundError:
                 self.changed += 1  # deleted while being copied
@@ -197,9 +214,21 @@ class FilesPrimitive(SourcePrimitive):
         for d, mode in reversed(copier.final_dir_modes):
             os.chmod(d, mode)
 
-        warnings: list[str] = []
         if copier.denied:
-            warnings.append(f"{copier.denied} file(s) or director(ies) could not be read")
+            shown = ", ".join(copier.denied[:MAX_NAMED_UNREADABLE])
+            more = len(copier.denied) - MAX_NAMED_UNREADABLE
+            raise SourceError(
+                f"{len(copier.denied)} file(s) or director(ies) could not be read "
+                f"(first: {shown}{f', and {more} more' if more > 0 else ''}); run the "
+                "sidecar as a uid that can read them (compose user:), or list expected "
+                "ones in allow_unreadable"
+            )
+        warnings: list[str] = []
+        if copier.allowed_denied:
+            warnings.append(
+                f"{copier.allowed_denied} file(s) or director(ies) could not be read "
+                "(allowed by allow_unreadable)"
+            )
         if copier.changed:
             warnings.append(f"{copier.changed} file(s) changed while being copied")
         if copier.skipped_special:

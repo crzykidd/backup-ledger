@@ -134,6 +134,21 @@ sidecar and its `agent.yml`. In short:
 4. Run `serve` (the image default) for the built-in schedule, or `run --once` from
    cron or a systemd timer.
 
+Deployment notes:
+
+- **Run as a uid that can read the source.** The image runs as uid 10001; a `files`
+  source fails the run if it cannot read a path (for example a mode-600 `app.ini`). Set
+  `user: "<app uid>:<app gid>"` on the sidecar (`1000:1000` for Forgejo's default). Expected
+  exceptions go in `allow_unreadable`.
+- **Create the `/state` bind-mount dir first, owned by the sidecar's uid**, or Docker
+  creates it as root and the agent refuses to start (it checks at startup and names its
+  uid/gid): `install -d -m 700 -o 10001 -g 10001 /path/to/backup-state` (use the `user:`
+  uid if you set one).
+- **Don't publish the health port.** The `/healthz` endpoint (port 8080, bound to
+  `0.0.0.0` inside the container) is for the image's Docker `HEALTHCHECK` only. The agent
+  only makes outbound connections (the bucket and the server's report URL); the server
+  never connects to it, so no `ports:` mapping or reverse-proxy route is needed.
+
 Restore by hand with the procedure in [design §7.0](docs/design.md).
 
 ## Quick start (server)

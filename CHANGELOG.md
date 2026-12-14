@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `files` source `extra_exclude` (appended to `exclude`; use it in a recipe `overrides:`
+  to add an exclude without restating the recipe's list) and `allow_unreadable`;
+  `config show` prints the merged `exclude`.
+- `run --once` and `serve` check at startup that the state dir is writable and exit 1
+  naming the agent's uid/gid otherwise.
+- Docs: bind-mount `/state` ownership, running the `files` sidecar as the app's uid, and
+  that the health endpoint needs no published port (README, design §4, example composes).
+
 - README install section (image tags, prerequisites, pip install from git) and an
   examples table; example compose files take the image tag from `BL_TAG` (default
   `dev` until `v0.1.0`).
@@ -80,6 +88,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A `files` source now fails the run when it cannot read a file or directory (the error
+  names the count and the first few relative paths and hints at `user:` and
+  `allow_unreadable`), instead of warning on a successful run. Expected exceptions go in
+  the new `allow_unreadable` globs.
+- The `forgejo-postgres` and `forgejo-mysql` recipes exclude `ssh/**` (root-owned SSH host
+  keys); a restore regenerates them and clients see a new fingerprint. The restore notes
+  cover this and rebuilding `git/.ssh/authorized_keys`.
+- Forgejo example composes run the `files` sidecar as `user: "1000:1000"` with a
+  host-bind `./backup-state` for `/state`.
 - Design: the server has local logins in v1 (decision 6 reversed; forward-auth is no
   longer the access control), and report tokens are minted by an admin in the UI or
   CLI with only the hash in the database (decision 11); `server.yml` `jobs:` entries are

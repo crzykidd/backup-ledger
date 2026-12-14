@@ -1,5 +1,7 @@
+import os
 from datetime import UTC, datetime, timedelta
 
+import pytest
 import yaml
 
 from backup_ledger.agent import health, keycheck, outbox, service
@@ -114,24 +116,26 @@ def test_run_once_summary_and_exit_codes(capsys, monkeypatch, tmp_path):
     assert code == EXIT_OK
 
 
-def test_run_once_locked_exits_75(capsys, monkeypatch):
+def test_run_once_locked_exits_75(capsys, monkeypatch, tmp_path):
     def locked(*a, **k):
         raise run_mod.RunLocked("x")
 
     monkeypatch.setattr(run_mod, "run_once", locked)
-    code, out = run(["run", "--once"], capsys, monkeypatch, env={"BL_CONFIG": EXAMPLE})
+    env = {"BL_CONFIG": EXAMPLE, "BL_STATE_DIR": str(tmp_path)}
+    code, out = run(["run", "--once"], capsys, monkeypatch, env=env)
     assert code == EXIT_LOCKED
     assert "another run is in progress" in out.err
 
 
-def test_run_once_flush_failure_never_fails_the_command(capsys, monkeypatch):
+def test_run_once_flush_failure_never_fails_the_command(capsys, monkeypatch, tmp_path):
     monkeypatch.setattr(run_mod, "run_once", lambda *a, **k: _result())
 
     def boom(self):
         raise RuntimeError("down")
 
     monkeypatch.setattr(outbox.OutboxSender, "process_once", boom)
-    code, out = run(["run", "--once"], capsys, monkeypatch, env={"BL_CONFIG": EXAMPLE})
+    env = {"BL_CONFIG": EXAMPLE, "BL_STATE_DIR": str(tmp_path)}
+    code, out = run(["run", "--once"], capsys, monkeypatch, env=env)
     assert code == EXIT_OK
 
 
@@ -185,3 +189,42 @@ def test_version(capsys, monkeypatch):
     code, out = run(["version"], capsys, monkeypatch)
     assert code == EXIT_OK
     assert out.out.strip() == get_version()
+
+
+def _unwritable_state_dir(tmp_path):
+    state = tmp_path / "ro"
+    state.mkdir()
+    state.chmod(0o500)
+    return state
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
+@pytest.mark.parametrize("command", [["run", "--once"], ["serve"]])
+def test_unwritable_state_dir_fails_at_startup(command, capsys, monkeypatch, tmp_path):
+    state = _unwritable_state_dir(tmp_path)
+    monkeypatch.setattr(run_mod, "run_once", lambda *a, **k: pytest.fail("must not run"))
+    monkeypatch.setattr(service, "serve", lambda *a, **k: pytest.fail("must not serve"))
+    try:
+        code, out = run(
+            command, capsys, monkeypatch, env={"BL_CONFIG": EXAMPLE, "BL_STATE_DIR": str(state)}
+        )
+    finally:
+        state.chmod(0o700)
+    assert code == EXIT_FAILED
+    assert f"uid {os.getuid()}" in out.err and f"gid {os.getgid()}" in out.err
+    assert str(state) in out.err and "not writable" in out.err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
+def test_config_validate_does_not_check_the_state_dir(capsys, monkeypatch, tmp_path):
+    state = _unwritable_state_dir(tmp_path)
+    try:
+        code, _ = run(
+            ["config", "validate"],
+            capsys,
+            monkeypatch,
+            env={"BL_CONFIG": EXAMPLE, "BL_STATE_DIR": str(state)},
+        )
+    finally:
+        state.chmod(0o700)
+    assert code == EXIT_OK

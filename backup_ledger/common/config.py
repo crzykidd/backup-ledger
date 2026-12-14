@@ -6,7 +6,7 @@ variable, and the loader refuses anything that looks like a value.
 """
 
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -121,9 +121,25 @@ class SqliteSource(_SourceBase):
 class FilesSource(_SourceBase):
     type: Literal["files"]
     path: str
+    # Globs (see agent/sources/files.py). ``extra_exclude`` is folded into ``exclude`` at
+    # load time, so a job can add to a recipe's list without restating it; ``config show``
+    # prints the merged list in ``exclude``.
     exclude: list[str] = []
+    extra_exclude: list[str] = []
+    # Globs for paths that may be unreadable: skipped with a warning. Any other unreadable
+    # path fails the run.
+    allow_unreadable: list[str] = []
     one_file_system: bool = True
     follow_symlinks: bool = False
+
+    @model_validator(mode="after")
+    def _fold_extra_exclude(self) -> Self:
+        if self.extra_exclude:
+            merged = list(self.exclude)
+            merged += [p for p in self.extra_exclude if p not in merged]
+            self.exclude = merged
+            self.extra_exclude = []
+        return self
 
 
 class DirSource(_SourceBase):

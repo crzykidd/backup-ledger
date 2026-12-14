@@ -136,17 +136,76 @@ def test_changed_file_retried_once_then_warns(tree, staging, make_ctx, monkeypat
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
-def test_permission_denied_is_counted_not_named(tree, staging, make_ctx):
+def test_unreadable_file_fails_the_run_naming_it(tree, staging, make_ctx):
+    from backup_ledger.agent.sources.base import SourceError
+
+    secret = tree / "sub" / "secret.txt"
+    secret.write_text("x")
+    secret.chmod(0)
+    try:
+        with pytest.raises(SourceError) as info:
+            collect(tree, staging, make_ctx())
+    finally:
+        secret.chmod(0o600)
+    msg = str(info.value)
+    assert "1 file(s) or director(ies) could not be read" in msg
+    assert "sub/secret.txt" in msg and "allow_unreadable" in msg and "user:" in msg
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
+def test_unreadable_directory_fails_the_run(tree, staging, make_ctx):
+    from backup_ledger.agent.sources.base import SourceError
+
+    (tree / "private").mkdir()
+    (tree / "private" / "k").write_text("x")
+    (tree / "private").chmod(0)
+    try:
+        with pytest.raises(SourceError, match="first: private"):
+            collect(tree, staging, make_ctx())
+    finally:
+        (tree / "private").chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
+def test_allow_unreadable_skips_with_a_warning(tree, staging, make_ctx):
+    (tree / "private").mkdir()
+    (tree / "private" / "k").write_text("x")
+    (tree / "private").chmod(0)
     secret = tree / "secret-name.txt"
     secret.write_text("x")
     secret.chmod(0)
     try:
-        res = collect(tree, staging, make_ctx())
+        res = collect(tree, staging, make_ctx(), allow_unreadable=["private/**", "secret-*.txt"])
     finally:
+        (tree / "private").chmod(0o700)
         secret.chmod(0o600)
-    assert res.warnings == ["1 file(s) or director(ies) could not be read"]
+    assert res.warnings == [
+        "2 file(s) or director(ies) could not be read (allowed by allow_unreadable)"
+    ]
     assert "secret-name" not in res.warnings[0]
     assert (staging / "top.txt").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
+def test_allow_unreadable_does_not_cover_other_paths(tree, staging, make_ctx):
+    from backup_ledger.agent.sources.base import SourceError
+
+    secret = tree / "secret.txt"
+    secret.write_text("x")
+    secret.chmod(0)
+    try:
+        with pytest.raises(SourceError):
+            collect(tree, staging, make_ctx(), allow_unreadable=["other/**"])
+    finally:
+        secret.chmod(0o600)
+
+
+def test_extra_exclude_is_folded_into_exclude(tree, staging, make_ctx):
+    config = cfg(tree, exclude=["logs/**"], extra_exclude=["*.db", "logs/**"])
+    assert config.exclude == ["logs/**", "*.db"]
+    assert config.extra_exclude == []
+    res = collect(tree, staging, make_ctx(), extra_exclude=["*.db"])
+    assert "sub/x.db" not in {f.path for f in res.files}
 
 
 def test_missing_root_fails(tmp_path, staging, make_ctx):

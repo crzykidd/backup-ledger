@@ -88,6 +88,22 @@ def test_overrides_merge_maps_and_replace_lists():
     assert db.host == "db"
 
 
+def test_extra_exclude_override_adds_to_the_recipe_excludes():
+    base = load(job("forgejo-postgres", PG_PARAMS)).sources[1].exclude
+    raw = job("forgejo-postgres", PG_PARAMS, overrides={"data": {"extra_exclude": ["custom/**"]}})
+    data = load(raw).sources[1]
+    assert data.exclude == [*base, "custom/**"]
+    assert data.extra_exclude == []
+
+
+def test_forgejo_recipes_exclude_root_owned_ssh_host_keys():
+    for name, params in (("forgejo-postgres", PG_PARAMS), ("forgejo-mysql", MYSQL_PARAMS)):
+        config = load(job(name, params))
+        assert "ssh/**" in config.sources[1].exclude
+        assert "host key" in config.recipe_restore_notes
+        assert ".ssh" in config.recipe_restore_notes
+
+
 def test_override_for_unknown_source_errors():
     errors = errors_of(job("forgejo-postgres", PG_PARAMS, overrides={"nope": {"x": 1}}))
     assert any("overrides.nope" in e and "no source named 'nope'" in e for e in errors)

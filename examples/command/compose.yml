@@ -1,4 +1,6 @@
 # A backup-ledger sidecar running an operator script (design §4.2.3).
+# The agent only makes outbound connections; its health endpoint is for the image's Docker
+# HEALTHCHECK only (do not publish port 8080).
 # Validate with: docker compose --env-file .env.example config --quiet
 services:
   app:
@@ -20,6 +22,8 @@ services:
     volumes:
       - ./agent.yml:/config/agent.yml:ro
       - ./scripts:/scripts:ro              # read-only: the agent warns if the script is writable
+      # If you switch to a bind mount, create the host dir first, owned by the sidecar's uid
+      # (10001 by default): install -d -m 700 -o 10001 -g 10001 ./backup-state
       - backup-state:/state
 
 volumes:

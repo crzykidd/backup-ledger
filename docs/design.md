@@ -276,7 +276,7 @@ which app it belongs to.
 | `postgres` | `pg_dump` over the network as a **read-only role** (e.g. a role granted `pg_read_all_data`, PostgreSQL 14+) | `host`, `port` (5432), `database`, `user`, `password_env`, `pg_major` (client to use), `format` (`plain` default, or `custom`), `extra_args` | Forgejo, Gitea, Immich, Paperless, *arr apps on Postgres |
 | `mysql` | `mysqldump` / `mariadb-dump` over the network as a read-only user, `--single-transaction` | `host`, `port` (3306), `database`, `user`, `password_env`, `flavor` (`mysql` / `mariadb`), `extra_args` | Forgejo (0.1 recipe), Gitea and Nextcloud on MySQL/MariaDB |
 | `sqlite` | online backup using the SQLite backup API from a mounted DB file | `path` (on a mount), `busy_timeout` | *arr apps (default DB), Gitea/Forgejo on SQLite, small apps |
-| `files` | tar a directory from a **read-only** mount | `path`, `exclude` (globs), `one_file_system` (true), `follow_symlinks` (false) | config folders, data dirs |
+| `files` | tar a directory from a **read-only** mount | `path`, `exclude` (globs), `extra_exclude` (globs, appended to `exclude`), `allow_unreadable` (globs), `one_file_system` (true), `follow_symlinks` (false) | config folders, data dirs |
 | `dir` | ship files an app already produced | `path`, `include` (glob), `select` (`newest` default, or `new_since_last`), `min_age` (seconds the file must be unchanged, default 120) | HA backups, *arr scheduled backups |
 | `http` | call an app API to trigger a backup (API key from env), wait for a stable file in a mounted folder, then ship it like `dir` | `url`, `method`, `body`, `headers`, `api_key_env`, `api_key_header`, plus the `dir` fields for the folder to watch, `timeout` | *arr `POST /api/v3/command {"name":"Backup"}` (**Unverified**) |
 | `command` | run an operator-provided script mounted into the container; it writes into an output dir; on success the agent bundles that dir | `run`, `timeout`, `env`, `restore_notes` (§4.2.3) | anything the others don't cover |
@@ -299,7 +299,14 @@ Primitive notes:
 - **`sqlite`:** the mount must allow the SQLite lock/WAL files; read-only mounts may not
   work with WAL databases (**Unverified** — prototype check 5).
 - **`files`:** live copy, no app quiesce. Good for config and append-mostly data (git
-  repos, attachments). A file changing mid-read is logged and retried once.
+  repos, attachments). A file changing mid-read is logged and retried once. **It must
+  run as a uid that can read the source** (compose `user: "<app uid>:<app gid>"`, with a
+  bind-mounted `/state` owned by that uid). A file or directory it cannot read **fails
+  the run** (the error names the count and the first few relative paths), because a
+  "successful" backup missing e.g. an app's mode-600 secrets restores to a different
+  instance. Paths that are expected to be unreadable go in `allow_unreadable` (same glob
+  matching as `exclude`); they are skipped with a warning. `extra_exclude` is merged into
+  `exclude` at load, so `config show` prints one effective `exclude` list.
 - **`dir`:** for app-native exports (e.g. Home Assistant's own backups). The app owns its
   local retention; the agent never deletes from `path`.
 - **`http`:** the agent makes the one API call, then waits (up to `timeout`) for a new
@@ -341,7 +348,8 @@ app-appropriate paths, excludes and settings, and takes a small set of `params`.
 
 - A job uses `recipe: <name>` plus `params`. Any field the recipe sets can be overridden
   in the job config under `overrides:`, keyed by source name (maps merge; lists, such as
-  `exclude`, are replaced, not appended). A job can also list extra `sources:` next to
+  `exclude`, are replaced, not appended; to add to a recipe's `files` excludes use
+  `extra_exclude`, which is appended). A job can also list extra `sources:` next to
   the recipe; a name collision is a config error.
 - Params are plain string substitution (`${param}`) into string fields. No conditionals
   or loops: if an app needs logic, that's a new primitive or a `command` script.
@@ -399,7 +407,7 @@ params:
   data_path: /source/data
 overrides:
   data:
-    exclude: ["log/**", "queues/**", "indexers/**", "tmp/**", "packages/**"]
+    extra_exclude: ["packages/**"]   # appended to the recipe's excludes
 ```
 
 Job usage, Forgejo on MySQL/MariaDB (same data dir, different database source):
@@ -642,6 +650,14 @@ overrides it):
   last upload, last error, consecutive overlaps and report-queue depth as JSON.
 
 This works with no server at all, so a plain HTTP monitor is enough for a minimal setup.
+The endpoint listens on `0.0.0.0` inside the container's own network namespace and exists
+for the image's Docker `HEALTHCHECK`: don't publish the port. The agent only makes
+outbound connections (the bucket and the server's report URL); the server never connects
+to it. Run outside Docker, set `health.port` or bind it behind your own firewall.
+
+At startup, `run --once` and `serve` check that the state directory (`/state`,
+`BL_STATE_DIR`) is writable and exit 1 with a message naming the agent's uid/gid if not
+(a fresh bind mount is created root-owned by Docker). `config validate` does not check it.
 
 `backup-ledger-agent healthcheck` (the image's `HEALTHCHECK`) GETs `/healthz` on
 localhost and exits 0 only on `200`. Its port is `health.port` when the config loads,

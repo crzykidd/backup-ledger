@@ -99,6 +99,13 @@ def _flush_outbox(config: AgentConfig, state_dir: Path) -> None:
         print(f"warning: could not send queued reports ({type(exc).__name__})", file=sys.stderr)
 
 
+def _state_dir_problem() -> str | None:
+    """Startup check shared by ``run --once`` and ``serve`` (not ``config validate``)."""
+    from backup_ledger.common.state import check_state_dir_writable
+
+    return check_state_dir_writable(state_dir_from_env())
+
+
 def _cmd_run(config: AgentConfig) -> int:
     from backup_ledger.agent.outbox import send_now
     from backup_ledger.agent.run import RunLocked, run_once
@@ -189,6 +196,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if config is None:
         return EXIT_CONFIG
     _setup_logging(config.log.level)
+    if args.command in ("run", "serve"):
+        problem = _state_dir_problem()
+        if problem:
+            print(f"error: {problem}", file=sys.stderr)
+            return EXIT_FAILED
     if args.command == "run":
         return _cmd_run(config)
     if args.command == "keycheck":

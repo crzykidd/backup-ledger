@@ -21,6 +21,28 @@ log = logging.getLogger("backup_ledger.state")
 STATE_FILE = "state.json"
 
 
+def check_state_dir_writable(state_dir: Path) -> str | None:
+    """Return a clear problem description if ``state_dir`` cannot be written, else None.
+
+    Creates the directory if it can. A fresh bind mount is usually root-owned, so the
+    message names the uid/gid the agent runs as.
+    """
+    who = f"uid {os.getuid()}, gid {os.getgid()}"
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        probe = state_dir / f".write-test-{os.getpid()}"
+        probe.write_text("")
+        probe.unlink()
+    except OSError as exc:
+        return (
+            f"state directory {state_dir} is not writable by the agent ({who}): "
+            f"{exc.strerror or type(exc).__name__}. If it is a bind mount, create it on "
+            "the host owned by that uid (install -d -m 700 -o <uid> -g <gid> <dir>), or "
+            "set the container's user: to the directory's owner"
+        )
+    return None
+
+
 def format_ts(value: datetime) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
