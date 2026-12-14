@@ -277,7 +277,7 @@ which app it belongs to.
 | `mysql` | `mysqldump` / `mariadb-dump` over the network as a read-only user, `--single-transaction` | `host`, `port` (3306), `database`, `user`, `password_env`, `flavor` (`mysql` / `mariadb`), `extra_args` | Forgejo (0.1 recipe), Gitea and Nextcloud on MySQL/MariaDB |
 | `sqlite` | online backup using the SQLite backup API from a mounted DB file | `path` (on a mount), `busy_timeout` | *arr apps (default DB), Gitea/Forgejo on SQLite, small apps |
 | `files` | tar a directory from a **read-only** mount | `path`, `exclude` (globs), `extra_exclude` (globs, appended to `exclude`), `allow_unreadable` (globs), `one_file_system` (true), `follow_symlinks` (false) | config folders, data dirs |
-| `dir` | ship files an app already produced | `path`, `include` (glob), `select` (`newest` default, or `new_since_last`), `min_age` (seconds the file must be unchanged, default 120) | HA backups, *arr scheduled backups |
+| `dir` | ship files (or whole folders) an app already produced | `path`, `include` (glob), `select` (`newest` default, or `new_since_last`), `min_age` (seconds the file, or the folder's marker, must be unchanged, default 120), `select_type` (`file` default, or `dir`), `complete_marker` (folder mode: a file that must exist in the folder), `max_age` (fail when nothing eligible is newer) | HA backups, *arr scheduled backups, Komodo Core's DB export |
 | `http` | call an app API to trigger a backup (API key from env), wait for a stable file in a mounted folder, then ship it like `dir` | `url`, `method`, `body`, `headers`, `api_key_env`, `api_key_header`, plus the `dir` fields for the folder to watch, `timeout` | *arr `POST /api/v3/command {"name":"Backup"}` (**Unverified**) |
 | `command` | run an operator-provided script mounted into the container; it writes into an output dir; on success the agent bundles that dir | `run`, `timeout`, `env`, `restore_notes` (§4.2.3) | anything the others don't cover |
 
@@ -308,7 +308,17 @@ Primitive notes:
   matching as `exclude`); they are skipped with a warning. `extra_exclude` is merged into
   `exclude` at load, so `config show` prints one effective `exclude` list.
 - **`dir`:** for app-native exports (e.g. Home Assistant's own backups). The app owns its
-  local retention; the agent never deletes from `path`.
+  local retention; the agent never deletes from `path`. With **`select_type: dir`** the
+  units are the immediate subdirectories of `path` matching `include` (top-level files
+  are never candidates). With `complete_marker`, a folder only counts once that file
+  exists in it, and `min_age` and `new_since_last` use the marker's mtime (otherwise the
+  folder's own mtime). The whole chosen folder, empty subdirectories included, ships
+  under `sources/<name>/<folder>/`; a file in it the agent cannot read fails the source,
+  as for `files`. Skip-unchanged compares folder content, so a day with no new run does
+  not re-upload. `max_age` (either mode) fails the source with "the app's own backup has
+  not run" when the newest eligible candidate is older, so a stopped app schedule shows
+  up as a failed job, not a silently stale copy. `meta.folders` records the chosen
+  folder name(s).
 - **`http`:** the agent makes the one API call, then waits (up to `timeout`) for a new
   file in the watched folder that's been unchanged for `min_age`, and ships it. The API
   key comes from the env var in `api_key_env`. Endpoint, payload, where the file lands
@@ -425,10 +435,13 @@ params:
   data_path: /source/data
 ```
 
-**0.1 recipes:** `forgejo-postgres` and `forgejo-mysql` only. Forgejo is the first
-supported app, on both of its production databases. Every path, file name, exclude and
-app behaviour in them is **Unverified** until prototype checks 7 and 8 pass (pending
-flags, not gates: §10).
+**0.1 recipes:** `forgejo-postgres`, `forgejo-mysql` and `komodo`. Forgejo is the first
+supported app, on both of its production databases. `komodo` ships Komodo Core's own
+nightly database export (the newest run folder holding a `COMPLETE` marker, via `dir` in
+folder mode) plus Core's keys dir; its sidecar runs as root (Komodo writes the backups
+0600 as root) with read-only mounts. Every path, file name, exclude and app behaviour in
+them is **Unverified** until prototype checks 7, 8 and 14 pass (pending flags, not
+gates: §10).
 
 **Later recipes** (Gitea, Home Assistant, Sonarr, Radarr, …) are **YAML-only additions in
 later minor releases** (0.1.x or 0.2.x), not tied to a phase. Each ships once its
@@ -1067,7 +1080,10 @@ redacted from every line.
   printed to the terminal only; they never go to logs or reports.
 - **dir.** The path exists, at least one file matches `include` and is older than
   `min_age`, and the file(s) the next run would ship are readable (for `new_since_last`
-  this reads, never writes, the source's marker).
+  this reads, never writes, the source's marker). In folder mode (`select_type: dir`) it
+  reports the folder a run would pick, whether its `complete_marker` is present, its age
+  against `max_age` (a **FAIL** when older), how many folders were skipped for lacking
+  the marker, and lists unreadable files inside the folder.
 - **command.** The script must exist and be executable and every `env` name must be set
   (**FAIL** otherwise). The script is never run, so a passing command source is still a
   **WARN**: "not checked: command sources are only exercised by a real run".
@@ -1999,12 +2015,19 @@ with the exact key capabilities the design uses. Record results in
     identical bytes, or does every export differ (timestamps, archive metadata)? This
     decides whether skip-unchanged ever skips for those jobs; with `select: newest` an
     app that hasn't written a new export does hash the same.
+14. **Komodo Core recipe** (pending): Core's `/backups` layout (run folders named
+    `YYYY-MM-DD_HH-MM-SS` with `STARTED` and `COMPLETE` markers; the stray top-level
+    `Stats.gz`), the keys dir (`/config/keys`: `core.key`, `encryption.key`), that a
+    root sidecar with `:ro` mounts reads them, that "Rotate server keys" leaves
+    `core.key` and `encryption.key` alone (source reading only so far, see decisions),
+    and that restoring the keys and then `km database restore` against a restored run
+    folder brings up a Core whose Stacks' secrets decrypt.
 
 ### Phases (each becomes a build handoff prompt; not written yet)
 
 | Version | Scope | First user |
 |---|---|---|
-| **0.1** | Agent: `postgres`, `mysql`, `sqlite`, `files`, `dir`, `command` sources; source registry (entry points); recipe loading and the 0.1 recipes (`forgejo-postgres`, `forgejo-mysql`); manifest + `content_hash`; **skip-unchanged** with `max_upload_age`; the **tier ladder** (`frequent` / `daily` / `weekly` / `long`) with due tiers; `age`; S3 `PutObject` (B2 reference); local keep-N; `keycheck` (§4.11) and the `check` source preflight (§4.12); state-dir startup check; `/healthz` + `/status`; built-in scheduler (interval-scaled jitter, overlap recording) + `run --once`; report outbox (sends if `report.url` is set, server not required). CI per the code-checkin standard for the agent image, including recipe validation. No `restore` command: restores follow the manual procedure (§7.0). | A Forgejo stack on Postgres (an hourly `forgejo-db` job plus a nightly full `forgejo` job); a Forgejo-on-MySQL test stack validates the `mysql` recipe |
+| **0.1** | Agent: `postgres`, `mysql`, `sqlite`, `files`, `dir`, `command` sources; source registry (entry points); recipe loading and the 0.1 recipes (`forgejo-postgres`, `forgejo-mysql`, `komodo`); manifest + `content_hash`; **skip-unchanged** with `max_upload_age`; the **tier ladder** (`frequent` / `daily` / `weekly` / `long`) with due tiers; `age`; S3 `PutObject` (B2 reference); local keep-N; `keycheck` (§4.11) and the `check` source preflight (§4.12); state-dir startup check; `/healthz` + `/status`; built-in scheduler (interval-scaled jitter, overlap recording) + `run --once`; report outbox (sends if `report.url` is set, server not required). CI per the code-checkin standard for the agent image, including recipe validation. No `restore` command: restores follow the manual procedure (§7.0). | A Forgejo stack on Postgres (an hourly `forgejo-db` job plus a nightly full `forgejo` job); a Forgejo-on-MySQL test stack validates the `mysql` recipe; a Komodo Core stack validates `dir` folder mode |
 | **0.2** | Server: local accounts with a hardened first-run setup (§6.1), report API, jobs and report tokens minted in the UI/CLI (hashes in the database), bucket verification with list-only keys, **accounting for `unchanged` runs** (verified-unchanged, inconsistency alert, `stale`, per-tier upload-interval checks), missed-run detection with interval-scaled grace and overlap alerts, read-only jobs/job/run pages (last change / last upload, collapsed `unchanged` history), run-history retention, `backup-ledger-server token new`, per-job + overall health endpoints, webhook + ntfy alerts. Server image + Alembic. | Same jobs, now reporting |
 | **0.3** | `http` source; `restore` command (+ `--local`); the key helper (`backup-ledger keys create`, B2); optional `local_dir` second destination; restore-test tracking | Apps that need `http` (e.g. *arr API-triggered backups), document stacks |
 | **Later** | Several jobs (or schedules) in one agent config (decision 13); a TOTP second factor, then OIDC; PVE/PBS notification webhooks so guest backups show in the same table; more provider recipes tested (S3, R2, MinIO) and in the key helper; server-side size-anomaly checks | — |

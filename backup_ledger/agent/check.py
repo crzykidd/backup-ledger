@@ -12,7 +12,6 @@ contain secret values.
 
 from __future__ import annotations
 
-import fnmatch
 import logging
 import os
 import re
@@ -45,6 +44,7 @@ from backup_ledger.common.config import (
     PostgresSource,
     SqliteSource,
 )
+from backup_ledger.common.units import format_duration
 
 log = logging.getLogger("backup_ledger.check")
 
@@ -389,38 +389,38 @@ def _listed(paths: list[str]) -> list[str]:
 # --- dir -----------------------------------------------------------------------------
 
 
+def _walk_unreadable(folder: Path, cfg: DirSource) -> tuple[int, int, list[str]]:
+    """Readable file count, bytes and unreadable relative paths of a folder candidate."""
+    walker = _Walk(FilesSource(name=cfg.name, type="files", path=str(folder)), folder)
+    walker.walk(folder, "")
+    return walker.files, walker.bytes, [f"{folder.name}/{p}" for p in walker.unreadable]
+
+
 def check_dir(cfg: DirSource, ctx: SourceContext) -> CheckResult:
     res = CheckResult(cfg.name, "dir")
     root = Path(cfg.path)
     if not root.is_dir():
         return _fail(res, f"dir source path {cfg.path} is not a directory")
-    cutoff_ns = time.time_ns() - cfg.min_age * 1_000_000_000
-    matching = 0
-    eligible: list[tuple[int, str]] = []
+    folders = cfg.select_type == "dir"
+    kind = dir_src.what(cfg)
     try:
-        entries = list(os.scandir(root))
+        found = dir_src.find_candidates(cfg)
     except OSError as exc:
         return _fail(res, f"cannot list {cfg.path} ({exc.strerror or exc})")
-    for entry in entries:
-        if not fnmatch.fnmatchcase(entry.name, cfg.include):
-            continue
-        try:
-            if not entry.is_file():
-                continue
-            mtime = entry.stat().st_mtime_ns
-        except OSError:
-            continue
-        matching += 1
-        if mtime <= cutoff_ns:
-            eligible.append((mtime, entry.name))
+    eligible = found.eligible
     if not eligible:
-        detail = f"{matching} file(s) match {cfg.include} but all are newer than min_age"
+        if folders and cfg.complete_marker and found.incomplete:
+            return _fail(
+                res,
+                f"no complete folder matching {cfg.include}: {found.incomplete} without "
+                f"{cfg.complete_marker} (the app's own backup has not run, or failed)",
+            )
+        detail = f"{found.matching} {kind}(s) match {cfg.include} but all are newer than min_age"
         return _fail(
             res,
-            f"no file matching {cfg.include} older than min_age {cfg.min_age}s",
-            *([detail] if matching else []),
+            f"no {kind} matching {cfg.include} older than min_age {cfg.min_age}s",
+            *([detail] if found.matching else []),
         )
-    eligible.sort()
     selected = eligible[-1:]
     if cfg.select == "new_since_last":
         state = ctx.state_dir
@@ -433,17 +433,43 @@ def check_dir(cfg: DirSource, ctx: SourceContext) -> CheckResult:
     bad: list[str] = []
     allowed: list[str] = []
     total = 0
+    count = 0
     for _, name in selected:
+        if folders:
+            n, size, unreadable = _walk_unreadable(root / name, cfg)
+            count += n
+            total += size
+            bad.extend(unreadable)
+            continue
         try:
             with open(root / name, "rb"):
                 pass
             total += (root / name).stat().st_size
+            count += 1
         except OSError:
             (allowed if is_excluded(name, False, allow) else bad).append(name)
-    res.summary = f"{len(eligible)} eligible file(s), {len(selected)} would ship, {total} bytes"
+    res.summary = f"{len(eligible)} eligible {kind}(s), {len(selected)} would ship, {total} bytes"
+    if folders:
+        res.summary += f" in {count} file(s)"
+        if cfg.complete_marker:
+            res.summary += f"; {found.incomplete} incomplete (no {cfg.complete_marker}) skipped"
+    if selected:
+        newest_ns, newest_name = selected[-1]
+        if folders:
+            marker_note = (
+                f"{cfg.complete_marker} present" if cfg.complete_marker else "no marker required"
+            )
+            age = format_duration(max(0, (time.time_ns() - newest_ns) // 1_000_000_000))
+            res.details.append(f"would pick folder {newest_name} ({marker_note}), {age} old")
     if not selected:
-        res.details.append("no new file since the last run (a run would report nothing to ship)")
+        res.details.append(f"no new {kind} since the last run (a run would report nothing to ship)")
         res.escalate(WARN)
+    too_old = dir_src.max_age_message(cfg, eligible[-1][0])
+    if too_old:
+        res.escalate(FAIL)
+        res.details.append(too_old)
+    elif cfg.max_age is not None and selected:
+        res.details.append(f"within max_age {format_duration(cfg.max_age)}")
     if bad:
         res.escalate(FAIL)
         res.details.append(f"the agent's uid ({os.getuid()}) cannot read:")

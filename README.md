@@ -113,8 +113,16 @@ Without Docker, for development or a workstation restore:
 |---|---|
 | [`examples/forgejo-postgres`](examples/forgejo-postgres) | Forgejo on Postgres with two sidecars: an hourly database-only job (`frequent`/`daily`/`weekly`) and a nightly full job using the `forgejo-postgres` recipe |
 | [`examples/forgejo-mysql`](examples/forgejo-mysql) | the same on MySQL/MariaDB with the `forgejo-mysql` recipe |
+| [`examples/komodo`](examples/komodo) | Komodo Core with one root sidecar (read-only mounts) using the `komodo` recipe: Core's own nightly DB export (newest complete run folder) plus its keys dir, scheduled after Core's backup and key rotation |
 | [`examples/command`](examples/command) | the `command` source: your own script writes into `BL_OUTPUT_DIR` |
 | [`examples/server`](examples/server) | the central server with `server.yml` |
+
+**Komodo Core.** Komodo writes its backups root-owned, mode 0600, so the `komodo` sidecar
+runs as `user: "0:0"` with every mount `:ro`, no added capabilities and only write-only
+bucket keys. Make sure Core's `/backups` is a host bind mount (the example adds
+`./backups:/backups`; without it the run folders vanish when Core is recreated), and
+schedule the job after Core's database backup and key rotation (`30 5 * * *`). The recipe
+is **unverified** until a full restore has been tested (design §10, check 14).
 
 Each has a `.env.example`; copy it to `.env` and fill in real values. All of them are
 validated in CI (`docker compose config` and `config validate` on every `agent.yml`).

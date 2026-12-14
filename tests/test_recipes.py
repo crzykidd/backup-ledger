@@ -257,3 +257,25 @@ def test_forgejo_excludes_match_the_official_data_dir_layout(recipe, params, tmp
     res = FilesPrimitive().collect(cfg, staging, ctx)
     assert {f.path for f in res.files} == set(FORGEJO_DATA_TREE) - FORGEJO_EXCLUDED
     assert not (staging / "gitea" / "log").exists()
+
+
+def test_komodo_expands_and_is_unverified():
+    raw = job("komodo", {})
+    db, keys = load(raw).sources
+    assert (db.type, db.path, db.select_type, db.complete_marker, db.max_age) == (
+        "dir",
+        "/source/backups",
+        "dir",
+        "COMPLETE",
+        36 * 3600,
+    )
+    assert db.include == "????-??-??_??-??-??"
+    assert (keys.type, keys.path) == ("files", "/source/keys")
+    assert "UNVERIFIED" in (RECIPES / "komodo.yml").read_text()
+    assert "km database restore" in load(raw).recipe_restore_notes
+
+
+def test_komodo_params_can_be_overridden():
+    config = load(job("komodo", {"backups_path": "/b", "keys_path": "/k", "max_age": "48h"}))
+    db, keys = config.sources
+    assert (db.path, db.max_age, keys.path) == ("/b", 48 * 3600, "/k")

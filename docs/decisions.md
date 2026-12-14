@@ -5,6 +5,60 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ---
 
+## 2026-12-13 — Komodo Core joins 0.1: folder mode for `dir`, a root sidecar, a 05:30 schedule
+
+- **What.**
+  - Scope: `recipe: komodo` (Core's own nightly DB export plus its keys dir) ships in 0.1
+    next to Forgejo (maintainer decision; issue #10). It is a scope addition, not a
+    security-model change: the agent still only reads `:ro` mounts and holds write-only
+    bucket keys.
+  - `dir` gets `select_type: dir`, `complete_marker` and `max_age` (design §4.2.1,
+    §4.12). A folder counts once the marker file exists; `min_age` and `new_since_last`
+    use the marker's mtime. The chosen folder is copied with the `files` copier (so empty
+    subdirectories and unreadable-file failures behave as for `files`) to
+    `sources/<name>/<folder>/`. Top-level files such as Komodo's `Stats.gz` are never
+    candidates. `max_age` also applies to file mode.
+  - Root sidecar: Komodo writes the backups root, 0600, so the example runs the sidecar
+    as `user: "0:0"`, all source mounts `:ro`, no capabilities added. Root only lets it
+    read Core's files; it still cannot read, list or delete the bucket. The state dir is
+    root-owned (the example says so). Same trade-off as running the Forgejo `files`
+    sidecar as root for `ssh/**`.
+  - One job, `30 5 * * *`, covering `db` and `keys`: Core's DB backup runs at midnight
+    and its "Rotate server keys" procedure at 05:00 on the reference install.
+  - Key-rotation finding (Komodo source at commit 92fd75d, 2026-12-11): "Rotate server
+    keys" (`RotateAllServerKeys` / `RotateServerKeys`, `bin/core/src/resource/server.rs`
+    `rotate_server_keys` / `rotate_keys`, `client/core/rs/src/api/execute/maintenance.rs`)
+    rotates each Periphery's key pair and stores the new public key in Core's Server
+    records, i.e. in the database. Nothing in it writes `core.key` or `encryption.key`.
+    Those change only through separate executions: `RotateCoreKeys` (writes
+    `<core key file>.next` then switches) and `RotateEncryptionKey` (writes a new
+    `encryption.key`, keeps the old one as `encryption.key.old`, re-encrypts stored
+    secrets), neither of which runs by default. So the keys source need not follow
+    "Rotate server keys", and the 05:30 slot matters only for the DB records and for
+    anyone who schedules those two executions (run the job after them). `encryption.key.old`
+    is inside the keys dir and so is shipped, which is what restoring an older DB backup
+    after an encryption-key rotation needs. **This is from reading the source and docs, not
+    from running Komodo**; it stays flagged pending (design §10, check 14).
+    https://github.com/moghtech/komodo/blob/main/client/core/rs/src/api/execute/maintenance.rs
+    https://github.com/moghtech/komodo/blob/main/bin/core/src/resource/server.rs
+    https://github.com/moghtech/komodo/blob/main/docsite/docs/configuration/encryption.md
+    https://github.com/moghtech/komodo/blob/main/docsite/docs/setup/backup.md
+- **Why.** Komodo's unit of backup is a folder with a completion marker, not a file;
+  shipping a half-written or failed run would look like a backup and not restore. `max_age`
+  makes a stopped Komodo schedule a failed job.
+- **Rejected.** Two jobs (a `db` job after the DB backup, a `keys` job after rotation):
+  rotation does not touch the keys, so it only adds a sidecar. A `command` script that
+  picks the folder: it would need the same logic in every operator's repo and loses
+  `check`. A new `komodo` source type: `dir` plus `files` already cover it.
+- **Noted, not decided.** Komodo's backup docs say the bundled compose files already mount
+  `/backups` (from `COMPOSE_KOMODO_BACKUPS_PATH`); the issue saw a compose file without
+  it. The recipe header and README tell the operator to verify the mount either way.
+  Komodo's docs also advise keeping the DB backup and encryption key apart; here both sit
+  in one age-encrypted bundle, so the age identity (kept offline) is what protects stored
+  secrets. The issue's `max_age` default of 36h is kept.
+
+---
+
 ## 2026-12-13 — Empty directories ship in bundles; Forgejo excludes use the real layout
 
 - **What.**

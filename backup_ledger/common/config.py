@@ -148,6 +148,24 @@ class DirSource(_SourceBase):
     include: str = "*"
     select: Literal["newest", "new_since_last"] = "newest"
     min_age: Duration = 120
+    # ``select_type: dir`` makes the units immediate subdirectories of ``path`` (a whole
+    # folder is shipped under ``sources/<name>/<folder>/``) instead of files.
+    select_type: Literal["file", "dir"] = "file"
+    # Folder mode only: a folder counts once this file exists in it; ``min_age`` then
+    # applies to the marker's mtime.
+    complete_marker: str | None = None
+    # Fail the source when no eligible candidate is newer than this (the app's own backup
+    # has not run). Unset: no limit.
+    max_age: Duration | None = None
+
+    @model_validator(mode="after")
+    def _marker_needs_dir_mode(self) -> Self:
+        if self.complete_marker is not None:
+            if self.select_type != "dir":
+                raise ValueError("complete_marker needs select_type: dir")
+            if not self.complete_marker or "/" in self.complete_marker:
+                raise ValueError("complete_marker must be a file name, not a path")
+        return self
 
 
 class CommandSource(_SourceBase):

@@ -515,3 +515,69 @@ def test_crashing_check_is_a_failure_not_a_traceback(tmp_path, monkeypatch):
     monkeypatch.setitem(check._CHECKS, "files", boom)
     (res,) = check.check_sources(cfg, {})
     assert res.status == check.FAIL and "secret detail" not in res.summary
+
+
+# --- dir, folder mode ----------------------------------------------------------------
+
+
+def _komodo_tree(tmp_path: Path, marker_age_s: float = 3600) -> Path:
+    import time
+
+    d = tmp_path / "backups"
+    d.mkdir()
+    done = d / "2026-12-12_00-00-00"
+    done.mkdir()
+    (done / "User.gz").write_text("x")
+    (done / "COMPLETE").write_text("{}")
+    t = time.time() - marker_age_s
+    os.utime(done / "COMPLETE", (t, t))
+    running = d / "2026-12-13_00-00-00"
+    running.mkdir()
+    (running / "STARTED").write_text("")
+    (d / "Stats.gz").write_text("stray")
+    return d
+
+
+def folder_cfg(path: Path, **kw) -> DirSource:
+    return dir_cfg(
+        path, select_type="dir", include="????-??-??_??-??-??", complete_marker="COMPLETE", **kw
+    )
+
+
+def test_dir_folder_mode_reports_the_pick_marker_and_age(tmp_path):
+    d = _komodo_tree(tmp_path)
+    res = check.check_dir(folder_cfg(d, max_age=36 * 3600), ctx())
+    assert res.status == check.OK
+    assert "1 eligible folder(s), 1 would ship" in res.summary
+    assert "1 incomplete" in res.summary
+    text = "\n".join(res.details)
+    assert "would pick folder 2026-12-12_00-00-00 (COMPLETE present), 1h old" in text
+    assert "within max_age 36h" in text
+
+
+def test_dir_folder_mode_fails_when_older_than_max_age(tmp_path):
+    d = _komodo_tree(tmp_path, marker_age_s=3 * 86400)
+    res = check.check_dir(folder_cfg(d, max_age=36 * 3600), ctx())
+    assert res.status == check.FAIL
+    assert "own backup has not run" in "\n".join(res.details)
+
+
+def test_dir_folder_mode_fails_without_a_complete_folder(tmp_path):
+    d = tmp_path / "b"
+    d.mkdir()
+    (d / "2026-12-13_00-00-00").mkdir()
+    res = check.check_dir(folder_cfg(d), ctx())
+    assert res.status == check.FAIL
+    assert "1 without COMPLETE" in res.summary
+
+
+@pytest.mark.skipif(IS_ROOT, reason="root can read everything")
+def test_dir_folder_mode_lists_unreadable_files(tmp_path):
+    d = _komodo_tree(tmp_path)
+    (d / "2026-12-12_00-00-00" / "User.gz").chmod(0)
+    try:
+        res = check.check_dir(folder_cfg(d), ctx())
+    finally:
+        (d / "2026-12-12_00-00-00" / "User.gz").chmod(0o600)
+    assert res.status == check.FAIL
+    assert "2026-12-12_00-00-00/User.gz" in "\n".join(res.details)

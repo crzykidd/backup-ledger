@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Komodo Core support (issue #10): `dir` sources get `select_type: dir` (folder mode:
+  the candidates are subdirectories of `path`, shipped whole under
+  `sources/<name>/<folder>/`, empty subdirectories included), `complete_marker` (a folder
+  counts once that file exists in it; `min_age` and `new_since_last` use the marker's
+  mtime) and `max_age` (fail with "the app's own backup has not run" when nothing eligible
+  is newer; also works for files). `backup-ledger-agent check` reports the folder it would
+  pick, the marker, the age against `max_age` and unreadable files. New `komodo` recipe
+  (unverified, prototype check 14) and `examples/komodo` (root sidecar, read-only mounts,
+  schedule `30 5 * * *`).
 - Both images log the version and git revision on start (`backup-ledger agent 0.0.0 (rev
   1a2b3c4d5e6f): job=...`, `backup-ledger server ... starting`; also `agent run --once`),
   and `version` / `--version` on both CLIs and the agent's `/status` show it. The images

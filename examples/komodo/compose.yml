@@ -1,0 +1,42 @@
+# Komodo Core with one backup-ledger sidecar (recipe: komodo). The Core service is a
+# minimal placeholder: use your own Komodo compose files and add the two things marked
+# below. The sidecar ships Core's own nightly database export (the newest complete run
+# folder) and Core's keys dir, daily + weekly tiers.
+#
+# The agent only makes outbound connections (to the bucket and to the server's report
+# URL); the server never connects to it. Its health endpoint listens inside the container
+# for the image's Docker HEALTHCHECK only: do not publish port 8080 or route to it.
+# Validate with: docker compose --env-file .env.example config --quiet
+services:
+  komodo-core:
+    image: ghcr.io/moghtech/komodo-core:2
+    restart: unless-stopped
+    volumes:
+      # Komodo's own compose file may not mount /backups. Without a bind mount the run
+      # folders live in the container's writable layer: gone on recreate, invisible to the
+      # sidecar. Add it (Core's backup procedure writes there nightly at midnight).
+      - ./backups:/backups
+      - ./keys:/config/keys
+
+  # Komodo writes the backups root-owned, mode 0600, so this sidecar runs as root. Mounts
+  # are read-only, no capabilities are added, and the agent holds only write-only bucket
+  # keys: it can read Core's files but never read, list or delete the off-site copies.
+  backup:
+    image: ghcr.io/crzykidd/backup-ledger-agent:${BL_TAG:-dev}
+    restart: unless-stopped
+    user: "0:0"
+    environment:
+      TZ: Etc/UTC   # schedules use this zone: set it to the one Core's procedures use
+      BL_CONFIG: /config/agent.yml
+      BL_DAILY_KEY_ID: ${KOMODO_DAILY_KEY_ID}
+      BL_DAILY_KEY: ${KOMODO_DAILY_KEY}
+      BL_WEEKLY_KEY_ID: ${KOMODO_WEEKLY_KEY_ID}
+      BL_WEEKLY_KEY: ${KOMODO_WEEKLY_KEY}
+      BL_REPORT_TOKEN: ${KOMODO_REPORT_TOKEN}
+    volumes:
+      - ./backup/agent.yml:/config/agent.yml:ro
+      - ./backups:/source/backups:ro
+      - ./keys:/source/keys:ro
+      # Running as root, the agent can write to any state dir; a bind mount is created
+      # root-owned by Docker, which is what this sidecar needs. A named volume works too.
+      - ./backup-state:/state
