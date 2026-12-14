@@ -57,6 +57,11 @@ class CollectedFile:
 class CollectResult:
     files: list[CollectedFile]
     meta: dict[str, Any] = field(default_factory=dict)  # goes into the manifest
+    #: Directories with nothing in them (POSIX, relative to the staging dir), shipped in the
+    #: bundle with their mode and mtime and listed in the manifest. A tree restored without
+    #: them can break an app (a bare git repo needs an empty ``refs/heads``). Additive:
+    #: primitives that ship single files leave it empty.
+    empty_dirs: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)  # reported, never fail the run
     #: Not in the manifest. Handed back to ``SourcePrimitive.commit`` after a successful
     #: run, so state is only advanced once the data is safely uploaded.
@@ -100,6 +105,19 @@ def sha256_file(path: Path, bufsize: int = 1024 * 1024) -> str:
         while chunk := f.read(bufsize):
             h.update(chunk)
     return h.hexdigest()
+
+
+def find_empty_dirs(root: Path) -> list[str]:
+    """Directories under ``root`` that hold nothing at all, sorted, relative POSIX paths.
+
+    ``root`` itself is never listed. A directory holding only an empty directory is not
+    empty (its child is listed). Symlinks are not followed.
+    """
+    out: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        if dirpath != str(root) and not dirnames and not filenames:
+            out.append(Path(dirpath).relative_to(root).as_posix())
+    return sorted(out)
 
 
 def hash_tree(root: Path) -> list[CollectedFile]:

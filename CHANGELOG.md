@@ -124,6 +124,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Empty directories are now kept in bundles (`files` and `command` sources): they go
+  into the tar with their mode and mtime and are listed in the manifest as
+  `sources[].empty_dirs`. A restored bare git repository whose refs live only in
+  `packed-refs` (empty `refs/heads` / `refs/tags`) was "not a git repository". Bundles
+  from older agents lack them: run `mkdir -p refs/heads refs/tags` in each restored
+  `*.git`. `content_hash` is unchanged for trees without empty directories.
+- Forgejo recipes (`forgejo-postgres`, `forgejo-mysql`) excluded `log/**`, `queues/**`,
+  `indexers/**` and `tmp/**` at the data dir root, where Forgejo does not keep them; they
+  now exclude `gitea/log/**`, `gitea/queues/**`, `gitea/indexers/**` and `gitea/tmp/**`.
+  Overrides that restated the old list need the same change.
 - Server behind a reverse proxy: waitress no longer strips `X-Forwarded-For` /
   `X-Forwarded-Proto` before the app's trusted-proxy check (`BL_TRUSTED_PROXIES`), so
   login lockouts and audit entries use the real client IP and HSTS is sent over HTTPS.

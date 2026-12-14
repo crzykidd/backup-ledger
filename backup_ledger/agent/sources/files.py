@@ -18,6 +18,10 @@ fails the run (``SourceError``) unless it matches ``allow_unreadable``, in which
 skipped with a warning. The error names the count and the first few relative paths so the
 operator can fix the sidecar's ``user:``; other messages never carry file names.
 
+Directories are copied even when empty (a bare git repo's ``refs/heads`` can be empty and
+git then refuses the repo); they are listed in ``CollectResult.empty_dirs``. Excluded
+directories stay out.
+
 Ownership is not preserved; mode bits and mtimes are.
 """
 
@@ -36,6 +40,7 @@ from backup_ledger.agent.sources.base import (
     SourceContext,
     SourceError,
     SourcePrimitive,
+    find_empty_dirs,
     hash_tree,
 )
 from backup_ledger.common.config import FilesSource
@@ -243,6 +248,7 @@ class FilesPrimitive(SourcePrimitive):
         )
         return CollectResult(
             files=hash_tree(staging_dir),
+            empty_dirs=find_empty_dirs(staging_dir),
             meta={
                 "root": cfg.path,
                 "excluded": list(cfg.exclude),

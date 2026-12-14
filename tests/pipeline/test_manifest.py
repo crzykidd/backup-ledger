@@ -72,3 +72,28 @@ def test_unsafe_paths_rejected(bad):
 
 def test_safe_path_accepted():
     assert check_relative_path("a/b.txt") == "a/b.txt"
+
+
+def test_empty_dirs_change_the_hash_but_only_when_present():
+    base = content_hash([src()])
+    assert content_hash([CollectedSource("data", "files", "ok", src().files, [])]) == base
+    with_dir = CollectedSource("data", "files", "ok", src().files, ["x/empty"])
+    other = CollectedSource("data", "files", "ok", src().files, ["x/other"])
+    assert content_hash([with_dir]) != base
+    assert content_hash([with_dir]) != content_hash([other])
+    assert content_hash([with_dir]) == content_hash([with_dir])
+
+
+def test_manifest_lists_empty_dirs_as_tar_paths():
+    s = CollectedSource("data", "files", "ok", src().files, ["z", "a/b"])
+    m = build_manifest(
+        job="j",
+        run_id="r",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        agent_version="0",
+        recipe=None,
+        tiers=["daily"],
+        sources=[s],
+        host="h",
+    )
+    assert m["sources"][0]["empty_dirs"] == ["sources/data/a/b", "sources/data/z"]

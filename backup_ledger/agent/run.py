@@ -179,6 +179,10 @@ def collect_sources(
                 target = sdir / f.path
                 if not target.is_file() or target.stat().st_size != f.size:
                     raise SourceError("a collected file is missing or its size does not match")
+            for d in result.empty_dirs:
+                check_relative_path(d)
+                if not (sdir / d).is_dir() or (sdir / d).is_symlink():
+                    raise SourceError("a collected directory is missing")
             if results is not None:
                 results[source.name] = result
         except SourceError as exc:
@@ -195,6 +199,7 @@ def collect_sources(
                     source.type,
                     "warning" if result.warnings else "ok",
                     sorted(result.files, key=lambda f: f.path),
+                    sorted(result.empty_dirs),
                     result.meta,
                     list(result.warnings),
                 )
@@ -349,9 +354,12 @@ def _run_locked(
                 host=socket.gethostname(),
             )
             files = [
-                BundleFile(tar_name(s.name, f.path), staging / s.name / f.path, f.size)
+                BundleFile(tar_name(s.name, p), staging / s.name / p, size, is_dir=is_dir)
                 for s in sorted(sources, key=lambda s: s.name)
-                for f in s.files
+                for p, size, is_dir in sorted(
+                    [(f.path, f.size, False) for f in s.files]
+                    + [(d, 0, True) for d in s.empty_dirs]
+                )
             ]
             local_path.mkdir(parents=True, exist_ok=True)
             dest = local_path / bundle_basename(started, run_id)

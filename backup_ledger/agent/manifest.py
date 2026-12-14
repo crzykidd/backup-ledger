@@ -29,6 +29,7 @@ class CollectedSource:
     type: str
     status: str  # "ok" | "warning" | "failed"
     files: list[CollectedFile] = field(default_factory=list)
+    empty_dirs: list[str] = field(default_factory=list)
     meta: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
@@ -49,12 +50,16 @@ def content_hash(sources: Iterable[CollectedSource]) -> str:
     """SHA-256 of the canonical JSON of ``[source, path, size, sha256]``, sorted.
 
     Covers collected content only: not mtimes, tar metadata, host, run id or versions.
+    Empty directories count (as ``[source, "<path>/", 0, ""]``), so adding or removing one
+    changes the hash.
     The manifest itself is not part of it.
     """
-    rows = sorted(
-        ([s.name, f.path, f.size, f.sha256] for s in sources for f in s.files),
-        key=lambda r: (r[0], r[1]),
-    )
+    sources = list(sources)
+    rows = [[s.name, f.path, f.size, f.sha256] for s in sources for f in s.files]
+    # An empty directory is a row with a trailing "/" and no content. Trees with none hash
+    # exactly as before, so upgrading the agent does not force a re-upload.
+    rows += [[s.name, d + "/", 0, ""] for s in sources for d in s.empty_dirs]
+    rows.sort(key=lambda r: (r[0], r[1]))
     canonical = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -96,6 +101,7 @@ def build_manifest(
                     {"path": tar_name(s.name, f.path), "size": f.size, "sha256": f.sha256}
                     for f in sorted(s.files, key=lambda f: f.path)
                 ],
+                "empty_dirs": [tar_name(s.name, d) for d in sorted(s.empty_dirs)],
             }
             for s in sources
         ],

@@ -39,10 +39,10 @@ sources:
     type: files
     path: ${data_path}
     exclude:
-      - "log/**"
-      - "queues/**"
-      - "indexers/**"
-      - "tmp/**"
+      - "gitea/log/**"
+      - "gitea/queues/**"
+      - "gitea/indexers/**"
+      - "gitea/tmp/**"
       - "ssh/**"
 restore_notes: |
   Unverified until prototype checks #7 and #8. Stop Forgejo. Create an empty database
@@ -54,3 +54,7 @@ restore_notes: |
   authorized keys (git/.ssh/authorized_keys) are in the backup; if they are missing or
   stale, rebuild them from the database with site administration > "Update the
   '.ssh/authorized_keys' file".
+  Empty directories are restored (as of this version). A bundle from an older agent may
+  lack the empty refs/heads and refs/tags of a bare repository; if git says "not a git
+  repository" for a restored git/repositories/<owner>/<repo>.git, run
+  `mkdir -p refs/heads refs/tags` inside it.

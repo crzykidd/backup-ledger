@@ -5,6 +5,34 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ---
 
+## 2026-12-13 — Empty directories ship in bundles; Forgejo excludes use the real layout
+
+- **What.**
+  - `CollectResult.empty_dirs` (additive, default empty) lists directories with nothing in
+    them. `files` and `command` fill it by walking staging; the pipeline checks each path
+    like a file path, `BundleFile(is_dir=True)` writes a tar directory entry (mode and
+    mtime, uid/gid 0), and the manifest gets `sources[].empty_dirs` (tar paths, always
+    present; readers treat a missing key as empty). `dir` ships single files, so it is
+    unchanged.
+  - Only leaf-empty directories are listed; parents of files are recreated by `tar`.
+    Excluded directories stay out; a directory emptied only by excludes is kept, because
+    it exists in the source.
+  - `content_hash` gets one row `[source, "<dir>/", 0, ""]` per empty directory. A tree
+    with none hashes byte-for-byte as before, so the first run after upgrade does not
+    re-upload; adding or removing an empty directory changes the hash, since a restore
+    would differ.
+  - Both Forgejo recipes exclude `gitea/log/**`, `gitea/queues/**`, `gitea/indexers/**`,
+    `gitea/tmp/**` (and `ssh/**`). A recipe test runs them against the official data-dir
+    layout. The recipes stay UNVERIFIED (prototype check #8 is not closed by this).
+- **Why.** A restore test of a real Forgejo backup found `refs/heads` missing in a bare
+  repo whose refs were all packed; git then refuses the repo. The old excludes matched
+  nothing, so logs and queues were being backed up.
+- **Rejected.** Listing every directory in the manifest and the hash (changes every
+  existing hash, forces a re-upload for no restore benefit). Having the restorer
+  recreate git dirs (a git-specific patch; the generic fix is to ship what exists).
+
+---
+
 ## 2026-12-13 — Unreadable files fail the run; `extra_exclude`; Forgejo `ssh/**` excluded
 
 - **What.**

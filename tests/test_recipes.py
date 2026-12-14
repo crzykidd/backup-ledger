@@ -46,7 +46,7 @@ def test_forgejo_postgres_expands():
         "plain",
     )
     assert (data.type, data.path) == ("files", "/source/data")
-    assert "log/**" in data.exclude
+    assert "gitea/log/**" in data.exclude
     assert config.recipe == "forgejo-postgres"
     assert "forgejo" in config.recipe_restore_notes
 
@@ -194,3 +194,66 @@ def test_every_recipe_expands_with_its_example_params(path: Path):
     config = load(raw)
     assert config.recipe == recipe.name
     assert config.sources
+
+
+FORGEJO_DATA_TREE = [
+    "gitea/conf/app.ini",
+    "gitea/jwt/private.pem",
+    "gitea/queues/common/000001.log",
+    "gitea/indexers/issues.bleve/index_meta.json",
+    "gitea/log/gitea.log",
+    "gitea/tmp/upload/x",
+    "gitea/avatars/a.png",
+    "gitea/attachments/ab/cd/file",
+    "gitea/home/.gitconfig",
+    "git/repositories/alice/app.git/HEAD",
+    "git/repositories/alice/app.git/objects/pack/p.pack",
+    "git/lfs/ab/cd/obj",
+    "git/.ssh/authorized_keys",
+    "ssh/ssh_host_ed25519_key",
+]
+FORGEJO_EXCLUDED = {
+    "gitea/queues/common/000001.log",
+    "gitea/indexers/issues.bleve/index_meta.json",
+    "gitea/log/gitea.log",
+    "gitea/tmp/upload/x",
+    "ssh/ssh_host_ed25519_key",
+}
+
+
+@pytest.mark.parametrize(
+    ("recipe", "params"), [("forgejo-postgres", PG_PARAMS), ("forgejo-mysql", MYSQL_PARAMS)]
+)
+def test_forgejo_excludes_match_the_official_data_dir_layout(recipe, params, tmp_path):
+    from backup_ledger.agent.sources.files import FilesPrimitive
+    from backup_ledger.agent.sources.files import is_excluded as excluded
+
+    data = next(s for s in load(job(recipe, params)).sources if s.type == "files")
+    for rel in FORGEJO_DATA_TREE:
+        path = tmp_path / "src" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+
+    # The matcher, file by file (a file is excluded if it or a parent directory is).
+    def is_out(rel: str) -> bool:
+        parts = rel.split("/")
+        return any(
+            excluded("/".join(parts[: i + 1]), i + 1 < len(parts), data.exclude)
+            for i in range(len(parts))
+        )
+
+    assert {r for r in FORGEJO_DATA_TREE if is_out(r)} == FORGEJO_EXCLUDED
+    assert not is_out("gitea/conf/app.ini")
+
+    # And through the real collector.
+    import logging
+
+    from backup_ledger.agent.sources.base import SourceContext
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    ctx = SourceContext(job="j", run_id="r", environ={}, log=logging.getLogger("t"))
+    cfg = data.model_copy(update={"path": str(tmp_path / "src")})
+    res = FilesPrimitive().collect(cfg, staging, ctx)
+    assert {f.path for f in res.files} == set(FORGEJO_DATA_TREE) - FORGEJO_EXCLUDED
+    assert not (staging / "gitea" / "log").exists()

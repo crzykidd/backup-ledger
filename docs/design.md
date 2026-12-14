@@ -519,18 +519,29 @@ sources/<source-name>/...        # as collected
     },
     {
       "name": "data", "type": "files",
-      "meta": {"root": "/source/data", "excluded": ["log/**"]},
-      "files": [{"path": "sources/data/…", "size": 1234, "sha256": "…"}]
+      "meta": {"root": "/source/data", "excluded": ["gitea/log/**"]},
+      "files": [{"path": "sources/data/…", "size": 1234, "sha256": "…"}],
+      "empty_dirs": ["sources/data/git/repositories/alice/app.git/refs/heads"]
     }
   ]
 }
 ```
 
+- **`empty_dirs`** lists the directories that hold nothing (tar paths, like `files`),
+  which the bundle carries as directory entries with their mode and mtime. Without them
+  a restore loses directories an app needs to exist (a bare git repo whose only refs are
+  in `packed-refs` has empty `refs/heads` and `refs/tags`, and git then says "not a git
+  repository"). Only leaf-empty directories are listed; their parents come with the
+  files below them. The key is always present from this version; a reader must treat a
+  missing key (older bundles) as an empty list. Excluded directories are not listed.
 - The per-file SHA-256 proves integrity at restore: `restore` checks every extracted
   file against it.
 - **`content_hash`:** SHA-256 of the canonical JSON (sorted keys, no whitespace, UTF-8)
   of the list of `(source name, path relative to the source dir, size, sha256)` for
-  every collected file, sorted by source name then path. It covers **collected content
+  every collected file, sorted by source name then path, plus one `(source name,
+  "<dir>/", 0, "")` row per empty directory. A tree with no empty directories hashes as
+  it did before, so upgrading does not force a re-upload; adding or removing an empty
+  directory changes the hash. It covers **collected content
   only**: not tar metadata, timestamps, host, run id, agent version or the tier list.
   It goes in the manifest and in the report (§5.3), never in the object key. It's what
   skip-unchanged compares (§4.1).
@@ -802,10 +813,10 @@ sources:
     type: files
     path: /source/data            # read-only mount of the app data dir
     exclude:
-      - "log/**"
-      - "queues/**"
-      - "indexers/**"
-      - "tmp/**"
+      - "gitea/log/**"
+      - "gitea/queues/**"
+      - "gitea/indexers/**"
+      - "gitea/tmp/**"
 
 encryption:
   recipients:                     # public keys only
@@ -1725,6 +1736,12 @@ runs. The unpacked files then go to the target (or throwaway) stack.
    ```
 
    Any `FAILED` line means the bundle is not to be trusted; try an older object.
+   Empty directories (`.sources[].empty_dirs`) are in the tar and `tar -x` recreates
+   them with their modes; check them with
+   `jq -r '.sources[].empty_dirs[]?' manifest.json | xargs -d '\n' -I{} test -d {}`.
+   Bundles made by agents older than this change lack empty directories: for a restored
+   bare git repository that says "not a git repository", run
+   `mkdir -p refs/heads refs/tags` inside each `*.git`.
 4. **Restore each source** with the §7.2 steps for its `type`, using the names in its
    `meta` (database, root path, `pg_dump` version). For a recipe-based job, then follow
    the recipe's `restore_notes`. Start the app last.

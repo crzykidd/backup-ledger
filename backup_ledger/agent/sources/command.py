@@ -22,6 +22,7 @@ from backup_ledger.agent.sources.base import (
     SourceContext,
     SourceError,
     SourcePrimitive,
+    find_empty_dirs,
     hash_tree,
 )
 from backup_ledger.common.config import CommandSource
@@ -109,6 +110,7 @@ class CommandPrimitive(SourcePrimitive):
         )
         return CollectResult(
             files=files,
+            empty_dirs=find_empty_dirs(staging_dir),
             meta={
                 "run": cfg.run,
                 "exit_code": res.returncode,

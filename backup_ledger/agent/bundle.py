@@ -31,6 +31,7 @@ class BundleFile:
     arcname: str  # name inside the tar, e.g. sources/db/forgejo.sql
     path: Path  # file in staging
     size: int  # size the manifest recorded
+    is_dir: bool = False  # an empty directory: mode and mtime only, no content
 
 
 def bundle_basename(when: datetime, run_id: str) -> str:
@@ -79,6 +80,13 @@ def _write_tar(out: IO[bytes], manifest: bytes, files: Sequence[BundleFile], mti
         tar.addfile(info, io.BytesIO(manifest))
         for item in files:  # caller passes them sorted
             info = tar.gettarinfo(str(item.path), item.arcname)
+            if item.is_dir:
+                if not info.isdir():
+                    raise BundleError("a collected directory changed between hashing and bundling")
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                tar.addfile(info)
+                continue
             if not info.isreg() or info.size != item.size:
                 raise BundleError("a collected file changed between hashing and bundling")
             info.uid = info.gid = 0
