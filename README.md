@@ -1,15 +1,16 @@
 # backup-ledger
 
-![version](https://img.shields.io/badge/version-0.0.0-blue) ![status](https://img.shields.io/badge/status-pre--alpha-orange) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-0.1.0-blue) ![status](https://img.shields.io/badge/status-early%20%E2%80%94%20use%20with%20caution-orange) ![license](https://img.shields.io/badge/license-MIT-green)
 
 Off-site backups for self-hosted services that **stay safe when the backed-up host is
 compromised**, plus a small server that tells you whether they actually happened.
 
-> **Status: pre-alpha, heading for 0.1.** The agent and the server are built and tested
-> end to end in Docker (Postgres, MinIO, real images). They haven't run against a real
-> provider yet; the provider checks still marked *unverified* in the design are tracked
-> as pending, and `keycheck` output from real deployments counts as evidence. Images are
-> published as `:dev` until `v0.1.0` is released.
+> **Very early: use with caution.** 0.1.0 is the first release and has had one real
+> deployment. Config and report formats may change before 1.0. Several provider and app
+> behaviours are still *pending* prototype checks (B2 write-only keys, object lock and
+> lifecycle rules, the Forgejo and Komodo restores; see [design §10](docs/design.md)).
+> Keep your existing backups running alongside it and test a restore before relying on
+> it. `keycheck` and `check` output from real deployments counts as evidence.
 
 ## The security model in one screen
 
@@ -74,19 +75,19 @@ R2 and MinIO have recipes with their caveats.
 Both components ship as container images on GHCR, built for `linux/amd64`:
 
 ```sh
-docker pull ghcr.io/crzykidd/backup-ledger-agent:dev
-docker pull ghcr.io/crzykidd/backup-ledger-server:dev
+docker pull ghcr.io/crzykidd/backup-ledger-agent:0.1.0
+docker pull ghcr.io/crzykidd/backup-ledger-server:0.1.0
 ```
 
 | Tag | Meaning |
 |---|---|
-| `dev` | latest build of the `dev` branch (use this until `v0.1.0`) |
+| `dev` | latest build of the `dev` branch (unreleased, may break) |
 | `latest` | latest build of `main` |
 | `0`, `0.1.0`, … | releases (bare major follows the newest release in that major) |
 | `sha-<short>` | one specific commit |
 
-The examples read the tag from `BL_TAG` (default `dev`), so switching to a release later
-is a one-line `.env` change.
+The examples read the tag from `BL_TAG` (default `0`, the newest 0.x release); pin an
+exact version like `0.1.0`, or use `dev` to test unreleased fixes.
 
 What you need:
 
@@ -104,7 +105,7 @@ The agent image bundles everything it calls (`age`, `zstd`, `pg_dump` 15/16/17, 
 MariaDB client, `sqlite3`, `curl`, `jq`) and runs as uid 10001 with no Docker socket.
 
 Without Docker, for development or a workstation restore:
-`pip install 'backup-ledger[server] @ git+https://github.com/crzykidd/backup-ledger@dev'`
+`pip install 'backup-ledger[server] @ git+https://github.com/crzykidd/backup-ledger@v0.1.0'`
 (Python 3.12+; the agent also needs `age` and `zstd` on `PATH`).
 
 ## Examples
@@ -201,7 +202,23 @@ and tamper detection).
 
 ## What's New
 
-_No releases yet._
+### v0.1.0 (2026-12-13)
+
+First release. **Very early: use with caution.**
+
+- **Agent:** `postgres`, `mysql`, `sqlite`, `files`, `dir` (newest file, or newest
+  complete folder) and `command` sources; `forgejo-postgres`, `forgejo-mysql` and
+  `komodo` recipes; `tar` + `zstd` + `age` bundles uploaded with a write-only key to the
+  `frequent` / `daily` / `weekly` / `long` tiers; unchanged runs skipped; `serve` with a
+  built-in schedule or `run --once`; `keycheck` (bucket keys are write-only) and `check`
+  (database login and grants, client version, unreadable files) preflights.
+- **Server:** first-run admin setup and hardened logins, per-job report tokens,
+  verification of every report against the list-only bucket listing (tamper and hide
+  detection), missed / stale / unchanged tracking, status pages, `/health` endpoints, and
+  ntfy and signed-webhook alerts.
+- **Fixed during the first deployment:** proxy headers behind a reverse proxy,
+  unreadable files now fail the run, empty directories kept in bundles, Forgejo excludes
+  and SSH host keys.
 
 ## License
 

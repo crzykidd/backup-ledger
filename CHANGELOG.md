@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] — 2026-12-13
+
 ### Added
 
 - Komodo Core support (issue #10): `dir` sources get `select_type: dir` (folder mode:
@@ -31,7 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming the agent's uid/gid otherwise.
 - Docs: bind-mount `/state` ownership, running the `files` sidecar as the app's uid, and
   that the health endpoint needs no published port (README, design §4, example composes).
-
 - `backup-ledger-agent check [--source NAME]`: a read-only preflight for every source
   (design §4.12). Postgres and MySQL/MariaDB sources connect with the configured role,
   compare the dump client's version with the server's and prove dump-level access;
@@ -40,8 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read; `command` sources check the script exists and is executable. Exit `0` all OK, `3`
   warnings only, `1` any failure. Writes nothing.
 - README install section (image tags, prerequisites, pip install from git) and an
-  examples table; example compose files take the image tag from `BL_TAG` (default
-  `dev` until `v0.1.0`).
+  examples table; example compose files take the image tag from `BL_TAG`.
 - Image publishing (`Publish images` workflow) for both `backup-ledger-agent` and
   `backup-ledger-server` to GHCR: `:dev` and `:sha-<short>` from `dev`, `:latest` and
   `:sha-<short>` from `main`, and `:latest`, `:<semver>`, `:<major>` on a release. The
@@ -49,7 +49,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GHCR retention (`Registry retention` workflow): per image, keeps the 30 newest `sha-*`
   and 15 newest semver versions, never `latest`, `dev` or a bare major.
 - Dependabot weekly updates for pip, Docker and GitHub Actions, targeting `dev`.
-
 - Server status pages, verification, health and alerts: a background worker lists each
   tier's bucket with the list-only key (every `verify_interval` and shortly after each
   report), verifies reports against the listing, tracks missed runs every minute and
@@ -62,7 +61,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alert, daily reminders and one recovery per job and kind; `backup-ledger-server
   alerts test` sends a test alert. A new migration adds the alert state, known marker
   and finding tables.
-
 - Server core (`backup-ledger-server`, image `backup-ledger-server`): Flask app, SQLite
   (WAL) with Alembic migrations run on start, `server.yml` settings (`*_env` names
   only; an `age` identity in config or env is refused).
@@ -106,7 +104,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CodeQL.
 - Planning docs: design (`docs/design.md`), threat model (`docs/threat-model.md`),
   provider recipes (`docs/providers.md`) and the decision log (`docs/decisions.md`).
-  No application code yet.
 
 ### Changed
 

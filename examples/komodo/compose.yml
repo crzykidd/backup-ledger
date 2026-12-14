@@ -22,7 +22,7 @@ services:
   # are read-only, no capabilities are added, and the agent holds only write-only bucket
   # keys: it can read Core's files but never read, list or delete the off-site copies.
   backup:
-    image: ghcr.io/crzykidd/backup-ledger-agent:${BL_TAG:-dev}
+    image: ghcr.io/crzykidd/backup-ledger-agent:${BL_TAG:-0}
     restart: unless-stopped
     user: "0:0"
     environment:

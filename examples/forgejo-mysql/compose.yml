@@ -36,7 +36,7 @@ services:
 
   # Hourly, database only: frequent + daily + weekly tiers.
   backup-db:
-    image: ghcr.io/crzykidd/backup-ledger-agent:${BL_TAG:-dev}
+    image: ghcr.io/crzykidd/backup-ledger-agent:${BL_TAG:-0}
     restart: unless-stopped
     depends_on: [db]
     environment:
@@ -60,7 +60,7 @@ services:
 
   # Nightly full backup (recipe): database + data dir; daily + weekly tiers.
   backup:
-    image: ghcr.io/crzykidd/backup-ledger-agent:${BL_TAG:-dev}
+    image: ghcr.io/crzykidd/backup-ledger-agent:${BL_TAG:-0}
     restart: unless-stopped
     # The files source must run as a uid that can read the data dir; it fails the run on
     # any unreadable path (app.ini and the signing keys are mode 600). 1000:1000 is

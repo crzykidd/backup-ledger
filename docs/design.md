@@ -1,6 +1,7 @@
 # backup-ledger — design
 
-**Status:** planning, under review. No code. Version `0.0.0`.
+**Status:** 0.1.0 — shipped (agent and server; very early, use with caution). Items still
+marked *unverified* are pending prototype checks (§10).
 Companion docs: [threat model](threat-model.md), [providers](providers.md),
 [decisions](decisions.md).
 

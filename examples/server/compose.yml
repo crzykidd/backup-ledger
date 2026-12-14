@@ -9,7 +9,7 @@
 # BL_ADMIN_PASSWORD_FILE (a mounted secret file) to create the first admin on start.
 services:
   server:
-    image: ghcr.io/crzykidd/backup-ledger-server:${BL_TAG:-dev}
+    image: ghcr.io/crzykidd/backup-ledger-server:${BL_TAG:-0}
     restart: unless-stopped
     environment:
       TZ: Etc/UTC
