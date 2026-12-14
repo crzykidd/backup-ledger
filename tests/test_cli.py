@@ -14,7 +14,7 @@ from backup_ledger.agent.cli import (
     EXIT_OK,
     main,
 )
-from backup_ledger.common.version import get_version
+from backup_ledger.common.version import get_version, version_string
 
 from .conftest import EXAMPLES, RECIPES
 
@@ -189,6 +189,26 @@ def test_version(capsys, monkeypatch):
     code, out = run(["version"], capsys, monkeypatch)
     assert code == EXIT_OK
     assert out.out.strip() == get_version()
+
+
+def test_version_includes_revision(capsys, monkeypatch):
+    monkeypatch.setenv("BL_BUILD_REVISION", "abcdef0123456789")
+    code, out = run(["version"], capsys, monkeypatch)
+    assert code == EXIT_OK
+    assert out.out.strip() == f"{get_version()} (rev abcdef012345)"
+    with pytest.raises(SystemExit):
+        main(["--version"])
+    assert capsys.readouterr().out.strip() == f"backup-ledger-agent {version_string()}"
+
+
+def test_run_once_logs_version_line(capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("BL_BUILD_REVISION", "abcdef0123456789")
+    monkeypatch.setattr(run_mod, "run_once", lambda *a, **k: _result())
+    monkeypatch.setattr(outbox.OutboxSender, "process_once", lambda self: 0)
+    env = {"BL_STATE_DIR": str(tmp_path / "st"), "BL_CONFIG": EXAMPLE}
+    _, out = run(["run", "--once"], capsys, monkeypatch, env=env)
+    lines = [ln for ln in out.err.splitlines() if "backup-ledger agent" in ln]
+    assert lines and f"backup-ledger agent {get_version()} (rev abcdef012345): job=" in lines[0]
 
 
 def _unwritable_state_dir(tmp_path):

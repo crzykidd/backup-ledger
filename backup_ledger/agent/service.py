@@ -24,7 +24,7 @@ from backup_ledger.agent.health import HealthServer
 from backup_ledger.agent.outbox import OutboxSender, send_now
 from backup_ledger.agent.scheduler import Scheduler
 from backup_ledger.common.config import AgentConfig
-from backup_ledger.common.version import get_version
+from backup_ledger.common.version import get_build_revision, get_version, version_string
 
 log = logging.getLogger("backup_ledger.service")
 
@@ -125,7 +125,7 @@ def serve(
     version = get_version()
     log.info(
         "backup-ledger agent %s: job=%s schedule=%s",
-        version,
+        version_string(),
         config.job,
         config.schedule or "(none)",
     )
@@ -156,6 +156,7 @@ def serve(
         config,
         state_dir,
         version=version,
+        revision=get_build_revision(),
         load_state=load_state_fn or _default_load_state(),
         outbox_depth=sender.depth,
         port=health_port,

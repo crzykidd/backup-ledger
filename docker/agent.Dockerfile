@@ -14,10 +14,12 @@ RUN python -m build --wheel --outdir /wheels
 FROM python:3.12-slim-bookworm
 
 ARG VERSION=0.0.0
+ARG REVISION=unknown
 LABEL org.opencontainers.image.title="backup-ledger-agent" \
       org.opencontainers.image.description="backup-ledger agent: collect, age-encrypt and upload with a write-only key" \
       org.opencontainers.image.source="https://github.com/crzykidd/backup-ledger" \
       org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.licenses="MIT"
 
 # The fixed toolbox (design §4.2.3), which `command` scripts may use:
@@ -53,7 +55,8 @@ RUN pip install --no-cache-dir /wheels/*.whl && rm -rf /wheels
 
 # Recipes live outside site-packages so they are easy to find and to override.
 COPY recipes /usr/share/backup-ledger/recipes
-ENV BL_RECIPES_DIR=/usr/share/backup-ledger/recipes \
+ENV BL_BUILD_REVISION=${REVISION} \
+    BL_RECIPES_DIR=/usr/share/backup-ledger/recipes \
     PYTHONUNBUFFERED=1
 
 # Non-root user `backup` with fixed uid/gid 10001; /state holds the lock, state.json, local bundles

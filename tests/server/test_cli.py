@@ -86,3 +86,38 @@ def test_alerts_test_cli_without_channels(monkeypatch, tmp_path, capsys):
     _env(monkeypatch, tmp_path)
     assert cli.main(["alerts", "test"]) == 1
     assert "no alert channels" in capsys.readouterr().err
+
+
+def test_serve_logs_version_line_before_listening(monkeypatch, tmp_path, caplog):
+    import logging
+
+    import waitress
+
+    from backup_ledger.common.version import get_version
+
+    _env(monkeypatch, tmp_path)
+    monkeypatch.setenv("BL_BUILD_REVISION", "abcdef0123456789")
+    monkeypatch.setattr(waitress, "serve", lambda *a, **k: None)
+    with caplog.at_level(logging.INFO):
+        assert cli.main(["serve"]) == 0
+    msgs = [r.getMessage() for r in caplog.records]
+    starting = f"backup-ledger server {get_version()} (rev abcdef012345) starting"
+    assert starting in msgs
+    assert msgs.index(starting) < next(
+        i for i, m in enumerate(msgs) if m.startswith("listening on")
+    )
+
+
+def test_version_flag_and_command_include_revision(monkeypatch, capsys):
+    import pytest
+
+    from backup_ledger.common.version import get_version
+
+    monkeypatch.setenv("BL_BUILD_REVISION", "abcdef0123456789")
+    assert cli.main(["version"]) == 0
+    assert capsys.readouterr().out.strip() == f"{get_version()} (rev abcdef012345)"
+    with pytest.raises(SystemExit):
+        cli.main(["--version"])
+    assert capsys.readouterr().out.strip() == (
+        f"backup-ledger-server {get_version()} (rev abcdef012345)"
+    )

@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from sqlalchemy import select
 
 from backup_ledger.common.errors import ConfigError
-from backup_ledger.common.version import get_version
+from backup_ledger.common.version import version_string
 from backup_ledger.server import accounts, db, tokens
 from backup_ledger.server.config import Settings
 from backup_ledger.server.models import Job
@@ -26,7 +26,9 @@ CLI_ACTOR = "cli"
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="backup-ledger-server", description=__doc__)
-    p.add_argument("--version", action="version", version=f"backup-ledger-server {get_version()}")
+    p.add_argument(
+        "--version", action="version", version=f"backup-ledger-server {version_string()}"
+    )
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("serve", help="run the server (waitress, single process)")
@@ -210,6 +212,8 @@ WAITRESS_OPTIONS: dict[str, object] = {
 def cmd_serve(settings: Settings, host: str, port: int, threads: int) -> int:
     import waitress
 
+    logging.getLogger(__name__).info("backup-ledger server %s starting", version_string())
+
     from backup_ledger.server.app import create_app
     from backup_ledger.server.worker import Worker
 
@@ -233,7 +237,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     logging.getLogger("alembic").setLevel(logging.WARNING)
     if args.command == "version":
-        print(get_version())
+        print(version_string())
         return EXIT_OK
     try:
         settings = Settings.from_env()

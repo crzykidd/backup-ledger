@@ -14,10 +14,12 @@ RUN python -m build --wheel --outdir /wheels
 FROM python:3.12-slim-bookworm
 
 ARG VERSION=0.0.0
+ARG REVISION=unknown
 LABEL org.opencontainers.image.title="backup-ledger-server" \
       org.opencontainers.image.description="backup-ledger server: report API, list-only verification, status and alerts" \
       org.opencontainers.image.source="https://github.com/crzykidd/backup-ledger" \
       org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.licenses="MIT"
 
 COPY --from=build /wheels /wheels
@@ -25,7 +27,8 @@ RUN whl="$(ls /wheels/*.whl)" \
  && pip install --no-cache-dir "${whl}[server]" \
  && rm -rf /wheels
 
-ENV PYTHONUNBUFFERED=1 \
+ENV BL_BUILD_REVISION=${REVISION} \
+    PYTHONUNBUFFERED=1 \
     BL_DATA_DIR=/data
 
 # Non-root user with a fixed uid/gid 10002; /data holds the SQLite database (WAL) and,

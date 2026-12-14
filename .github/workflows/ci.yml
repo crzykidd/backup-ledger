@@ -104,6 +104,7 @@ jobs:
           push: false
           load: true
           tags: backup-ledger-agent:ci
+          build-args: REVISION=${{ github.sha }}
       - name: Smoke test (agent)
         if: github.event_name == 'pull_request'
         run: docker/smoke-test.sh backup-ledger-agent:ci
@@ -116,6 +117,7 @@ jobs:
           push: false
           load: true
           tags: backup-ledger-server:ci
+          build-args: REVISION=${{ github.sha }}
       - name: Smoke test (server)
         if: github.event_name == 'pull_request'
         run: docker/server-smoke-test.sh backup-ledger-server:ci

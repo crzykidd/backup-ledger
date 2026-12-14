@@ -7,7 +7,10 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 run() { docker run --rm "$@"; }
 
 echo "version:"
-run "$image" version
+out="$(run "$image" version)"
+echo "$out"
+ver="$(tr -d '[:space:]' < VERSION)"
+case "$out" in "$ver"*) ;; *) fail "version output does not start with $ver: $out" ;; esac
 
 echo "config validate (examples, mounted read-only):"
 for ex in command forgejo-postgres/backup forgejo-postgres/backup-db forgejo-mysql/backup forgejo-mysql/backup-db; do

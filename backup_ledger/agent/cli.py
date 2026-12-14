@@ -10,7 +10,7 @@ from pathlib import Path
 from backup_ledger.common.config import AgentConfig
 from backup_ledger.common.errors import ConfigError
 from backup_ledger.common.loader import config_path_from_env, dump_config, load_config
-from backup_ledger.common.version import get_version
+from backup_ledger.common.version import version_string
 
 EXIT_OK = 0
 EXIT_CONFIG = 2
@@ -46,6 +46,9 @@ def _config_arg(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="backup-ledger-agent", description="backup-ledger agent: collect, encrypt, upload."
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"backup-ledger-agent {version_string()}"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -201,7 +204,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     if args.command == "version":
-        print(get_version())
+        print(version_string())
         return EXIT_OK
 
     if args.command == "config":
@@ -227,6 +230,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"error: {problem}", file=sys.stderr)
             return EXIT_FAILED
     if args.command == "run":
+        logging.getLogger("backup_ledger.cli").info(
+            "backup-ledger agent %s: job=%s run --once", version_string(), config.job
+        )
         return _cmd_run(config)
     if args.command == "keycheck":
         return _cmd_keycheck(config)

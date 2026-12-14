@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Both images log the version and git revision on start (`backup-ledger agent 0.0.0 (rev
+  1a2b3c4d5e6f): job=...`, `backup-ledger server ... starting`; also `agent run --once`),
+  and `version` / `--version` on both CLIs and the agent's `/status` show it. The images
+  take a `REVISION` build arg (set by CI and the publish workflow to the commit SHA),
+  expose it as `BL_BUILD_REVISION` and the `org.opencontainers.image.revision` label, so
+  `:dev` builds that are all `0.0.0` can be told apart. Reports keep the bare semver.
 - `files` source `extra_exclude` (appended to `exclude`; use it in a recipe `overrides:`
   to add an exclude without restating the recipe's list) and `allow_unreadable`;
   `config show` prints the merged `exclude`.

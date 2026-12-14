@@ -10,7 +10,10 @@ cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; docker volume rm "$vol
 trap cleanup EXIT
 
 echo "version:"
-docker run --rm "$image" --version
+out="$(docker run --rm "$image" --version)"
+echo "$out"
+ver="$(tr -d '[:space:]' < VERSION)"
+case "$out" in *"$ver"*) ;; *) fail "version output lacks $ver: $out" ;; esac
 
 echo "runtime user:"
 uid="$(docker run --rm --entrypoint id "$image" -u)"
@@ -34,6 +37,8 @@ done
 docker exec "$name" test -f /data/setup-token || fail "no setup token on first run"
 mode="$(docker exec "$name" stat -c %a /data/setup-token)"
 [ "$mode" = "600" ] || fail "setup token mode is $mode"
+docker logs "$name" 2>&1 | grep -q "backup-ledger server .* starting" \
+  || fail "no startup version log line"
 docker logs "$name" 2>&1 | grep -q "first-run setup: open https://backups.example.com/setup" \
   || fail "no first-run setup log line"
 echo "smoke test passed"

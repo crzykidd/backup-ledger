@@ -155,3 +155,31 @@ def test_reaper_reaps_after_two_sightings():
 
 def test_reaper_inert_when_not_pid1():
     assert service.Reaper().reap() == []
+
+
+def test_serve_logs_version_and_revision(tmp_path, monkeypatch, caplog):
+    import logging
+
+    from backup_ledger.common.version import get_version
+
+    monkeypatch.setenv("BL_BUILD_REVISION", "abcdef0123456789")
+    stop = threading.Event()
+    stop.set()
+    with caplog.at_level(logging.INFO):
+        rc = service.serve(
+            make_config(health={"port": 8080}),
+            {},
+            tmp_path,
+            run_fn=lambda *a, **k: None,
+            load_state_fn=lambda _d: FakeState(),
+            outbox_dir_fn=lambda d: d / "outbox",
+            check_keys_fn=lambda c, e: [],
+            non_dumpable_fn=lambda: None,
+            health_port=0,
+            stop_event=stop,
+            install_signals=False,
+            shutdown_grace=5,
+        )
+    assert rc == 0
+    first = next(r.getMessage() for r in caplog.records if "backup-ledger agent" in r.getMessage())
+    assert first.startswith(f"backup-ledger agent {get_version()} (rev abcdef012345): job=")

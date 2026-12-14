@@ -139,6 +139,7 @@ class HealthServer:
         state_dir: Path,
         *,
         version: str,
+        revision: str | None = None,
         load_state: Callable[[Path], Any],
         outbox_depth: Callable[[], int] = lambda: 0,
         clock: Clock = utcnow,
@@ -149,6 +150,7 @@ class HealthServer:
         self.config = config
         self.state_dir = Path(state_dir)
         self.version = version
+        self.revision = revision
         self.load_state = load_state
         self.outbox_depth = outbox_depth
         self.clock = clock
@@ -178,6 +180,7 @@ class HealthServer:
             "reason": verdict.reason,
             "job": self.config.job,
             "version": self.version,
+            "revision": self.revision,
             "last_run": _plain(_get(state, "last_run"), _RUN_FIELDS),
             "last_upload": _plain(_get(state, "last_upload"), _UPLOAD_FIELDS),
             "next_run_at": sched.next_run_at,

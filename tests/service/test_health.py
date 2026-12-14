@@ -148,7 +148,7 @@ def test_healthz_and_status(server, tmp_path):
     doc = json.loads(body)
     assert code == 200
     assert set(doc) == {
-        "healthy", "reason", "job", "version", "last_run", "last_upload",
+        "healthy", "reason", "job", "version", "revision", "last_run", "last_upload",
         "next_run_at", "overlaps", "outbox_depth",
     }  # fmt: skip
     assert doc["healthy"] is True and doc["version"] == "9.9.9" and doc["outbox_depth"] == 4
