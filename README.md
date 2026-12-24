@@ -234,7 +234,10 @@ Fixes for two false alarms seen in production, plus a version badge.
   once at low priority. Tune or turn off per job with `size_anomaly_factor`.
 - **Server UI:** a version badge on every page, and each user sees a new release's notes
   once after upgrading (**Release notes** in the footer any time).
-- Migrations `0003` and `0004` apply on start.
+- **Before upgrading:** back up the server's `/data` (migrations `0003` and `0004` run
+  on start, and 0.1.0 won't start on the migrated database), set `lifecycle_hide_after`
+  on every bucket to its real lifecycle age, and since size warnings no longer fail
+  `/health`, make sure their low-priority alerts reach you.
 
 ### v0.1.0 (2026-12-13)
 

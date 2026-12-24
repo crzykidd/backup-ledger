@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.1] — 2026-12-24
 
+**Upgrade notes:**
+
+- **Back up the server's data first** (`/data`). Migrations `0003` and `0004` run on start,
+  and the 0.1.0 image won't start on a database at `0004`, so a rollback means
+  restoring that backup.
+- **Set the lifecycle hide age on every bucket:** `lifecycle_hide_after` in `server.yml`, matching its real
+  lifecycle rule (for shared buckets, the per-job override must match the value the
+  provider actually applies). Unset, hide markers are still reported as tamper. Set too
+  short, a hide inside that window is accepted without an alert.
+- **Size anomalies no longer fail health checks.** `/health` stays 200; they send one low-priority alert (kind
+  `warning`, ntfy priority `low`, no reminders), and a second anomaly doesn't alert
+  while one is active. If you only watch `/health`, route warnings somewhere you'll see
+  them. Webhook receivers get the new `kind: "warning"`.
+
 ### Fixed
 
 - Server: a size anomaly is now a **warning**, not tamper, and no longer goes red on
