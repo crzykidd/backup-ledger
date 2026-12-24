@@ -323,21 +323,6 @@ def release_notes_page():
     return _page("release_notes.html", page=buildinfo.notes_page())
 
 
-def _same_site_path(target: str) -> str | None:
-    """``target`` if it is a path on this site (``/jobs?x=1``), else None.
-
-    Browsers drop tabs and newlines from URLs and read ``\\`` as ``/``, so a target
-    with any control character or backslash is refused before it is parsed; what is
-    left must have no scheme and no host and start with a single ``/``.
-    """
-    if not target or "\\" in target or any(ord(c) < 0x20 or ord(c) == 0x7F for c in target):
-        return None
-    parts = urlsplit(target)
-    if parts.scheme or parts.netloc or not target.startswith("/") or target.startswith("//"):
-        return None
-    return target
-
-
 @bp.post("/release-notes/seen")
 def release_notes_seen():
     """ "Got it" on the upgrade notice. Only a release build records anything."""
@@ -345,7 +330,20 @@ def release_notes_seen():
         user: User = g.user
         user.last_seen_version = get_version()
         get_db().commit()
-    return redirect(_same_site_path(request.form.get("next", "")) or url_for("ui.jobs"))
+    # Back to the page the notice was on, only if that is a path on this site. Browsers
+    # drop tabs and newlines from URLs and read "\\" as "/", so those are refused
+    # first; what's left must have no scheme or host and start with a single "/".
+    target = request.form.get("next", "")
+    if (
+        target.startswith("/")
+        and not target.startswith("//")
+        and "\\" not in target
+        and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in target)
+    ):
+        parts = urlsplit(target)
+        if not parts.netloc and not parts.scheme:
+            return redirect(target)
+    return redirect(url_for("ui.jobs"))
 
 
 @bp.route("/account/password", methods=["GET", "POST"])
