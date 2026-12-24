@@ -5,6 +5,27 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ---
 
+## 2026-12-24 — Commit and push to `dev` without the per-commit y/n
+
+- **What.** Deviation from `handoff-prompt-workflow` 2.0.0 step 6 ("ask `y/n`, never
+  auto-commit, never push"). Once a prompt's work is done, reviewed and `ruff` + `pytest`
+  pass, the orchestrating session commits it and pushes to `dev`, then reports. Decided
+  by the maintainer on 2026-12-13 ("you are just building the code"); this repo only
+  writes code, and deployment is a separate infra session.
+- **Still holds.** One commit per handoff prompt (the prompt file and its move into
+  `prompts/done/` bundle in); stage named paths only, never `git add -A`; never push to
+  `main`; no tag or release cut unless asked. The `CLAUDE.md` snippet stays verbatim from
+  the standard; this entry and the note in `standards.md` are the override.
+- **Why recorded now.** The rule lived only in one agent's private memory, so fresh
+  sessions and spawned agents following the snippet would ask `y/n` again, and readers
+  saw a rule the repo didn't follow. An audit on 2026-12-24 also found two commits that
+  bundled several prompts (`d4c4267`, `de28d8f`) and one 4-file fix done without a
+  prompt (`4b7183b`); those are history, and from now on it's one prompt per commit.
+- **Rejected.** Editing the `CLAUDE.md` snippet (the standard says paste it verbatim;
+  the override belongs here and in `standards.md`).
+
+---
+
 ## 2026-12-13 — Server UI version badge and a per-user "what's new" notice
 
 - **What.**
