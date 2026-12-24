@@ -12,7 +12,7 @@ import hmac
 import secrets
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlparse, urlsplit
 
 from flask import (
     Blueprint,
@@ -331,18 +331,20 @@ def release_notes_seen():
         user.last_seen_version = get_version()
         get_db().commit()
     # Back to the page the notice was on, only if that is a path on this site. Browsers
-    # drop tabs and newlines from URLs and read "\\" as "/", so those are refused
-    # first; what's left must have no scheme or host and start with a single "/".
+    # drop tabs and newlines from URLs and read "\\" as "/": a target with a control
+    # character or a backslash is refused; what's left must have no scheme or host and
+    # start with a single "/".
     target = request.form.get("next", "")
+    if "\\" in target or any(ord(c) < 0x20 or ord(c) == 0x7F for c in target):
+        target = ""
+    target = target.replace("\\", "")
     if (
         target.startswith("/")
         and not target.startswith("//")
-        and "\\" not in target
-        and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in target)
+        and not urlparse(target).netloc
+        and not urlparse(target).scheme
     ):
-        parts = urlsplit(target)
-        if not parts.netloc and not parts.scheme:
-            return redirect(target)
+        return redirect(target)
     return redirect(url_for("ui.jobs"))
 
 
