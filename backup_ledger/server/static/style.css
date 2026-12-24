@@ -42,3 +42,15 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; }
 dt { color: var(--muted); }
 dd { margin: 0; }
 div.actions { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+/* Version badge (top right) and the post-upgrade notice. */
+header.top nav { flex: 1; }
+.build { font-size: .85em; border: 1px solid var(--line); border-radius: 3px; padding: 0 .4rem; color: var(--muted);
+  text-decoration: none; white-space: nowrap; }
+a.build:hover { text-decoration: underline; }
+.build.main, .build.dev { background: var(--notice); border-color: #c98a00; color: var(--fg); }
+dialog.whats-new { position: fixed; top: 4rem; left: 50%; transform: translateX(-50%); z-index: 10;
+  width: min(42rem, calc(100vw - 2rem)); max-height: calc(100vh - 6rem); overflow-y: auto; margin: 0;
+  color: var(--fg); background: var(--bg); border: 2px solid var(--accent); border-radius: 6px; padding: .5rem 1.25rem 1rem; }
+.notes ul { padding-left: 1.25rem; }
+.notes h4 { margin: 1rem 0 .25rem; }
+footer.bottom { padding: 0 1.5rem 2rem; font-size: .85em; }

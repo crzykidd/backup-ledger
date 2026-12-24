@@ -1,9 +1,5 @@
 # ruff: noqa: E501, S603, S607
 import json
-import shutil
-import subprocess
-import time
-import uuid
 from pathlib import Path
 
 import pytest
@@ -156,82 +152,17 @@ def test_restore_steps():
 # --- integration ---------------------------------------------------------------------
 
 
-def _docker_ok() -> bool:
-    if not shutil.which("docker"):
-        return False
-    try:
-        return subprocess.run(["docker", "info"], capture_output=True, timeout=20).returncode == 0  # noqa: S603, S607
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-
-
 @pytest.mark.integration
-@pytest.mark.skipif(not _docker_ok(), reason="Docker not available")
-@pytest.mark.parametrize(
-    ("image", "flavor", "root_env", "db_env", "tools"),
-    [
-        (
-            "mysql:8",
-            "mysql",
-            "MYSQL_ROOT_PASSWORD",
-            "MYSQL_DATABASE",
-            {"mysqldump": "mysqldump", "mysql": "mysql"},
-        ),
-        (
-            "mariadb:11",
-            "mariadb",
-            "MARIADB_ROOT_PASSWORD",
-            "MARIADB_DATABASE",
-            {"mariadb-dump": "mariadb-dump", "mariadb": "mariadb"},
-        ),
-    ],
-)
-def test_integration_mysql_family(
-    tmp_path, image, flavor, root_env, db_env, tools, staging, make_ctx
-):
-    from tests.sources.conftest import write_docker_wrappers
-
-    write_docker_wrappers(tmp_path / "wrap", image, tools)
-    name = f"bl-test-my-{uuid.uuid4().hex[:8]}"
-    subprocess.run(
-        [
-            "docker",
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            name,
-            "-e",
-            f"{root_env}=pw",
-            "-e",
-            f"{db_env}=app",
-            "-p",
-            "127.0.0.1::3306",
-            image,
-        ],
-        check=True,
-        capture_output=True,
-    )
-    try:
-        port = (
-            subprocess.run(
-                ["docker", "port", name, "3306/tcp"], check=True, capture_output=True, text=True
-            )
-            .stdout.strip()
-            .splitlines()[0]
-            .rsplit(":", 1)[1]
-        )
-        ctx = make_ctx({"MY_PW": "pw", "BL_MYSQL_BIN_DIR": str(tmp_path / "wrap")})
-        c = cfg(host="127.0.0.1", port=int(port), database="app", user="root", flavor=flavor)
-        res = None
-        for _ in range(90):
-            try:
-                res = MysqlPrimitive().collect(c, staging, ctx)
-                break
-            except SourceError:
-                time.sleep(2)
-        assert res is not None
-        assert res.files[0].path == "app.sql"
-        assert "CREATE" in (staging / "app.sql").read_text() or res.files[0].size > 0
-    finally:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+@pytest.mark.dbs("mysql", "mariadb")
+@pytest.mark.parametrize("flavor", ["mysql", "mariadb"])
+def test_integration_mysql_family(tmp_path, request, flavor, staging, make_ctx):
+    srv = request.getfixturevalue(f"{flavor}_server")
+    wrap = srv.wrappers(tmp_path / "wrap")
+    db = srv.unique("src")
+    srv.sql(f"CREATE DATABASE {db}")
+    srv.sql(f"CREATE TABLE {db}.t1 (id int)")
+    ctx = make_ctx({"MY_PW": "pw", "BL_MYSQL_BIN_DIR": str(wrap)})
+    c = cfg(host="127.0.0.1", port=srv.port, database=db, user="root", flavor=flavor)
+    res = MysqlPrimitive().collect(c, staging, ctx)
+    assert res.files[0].path == f"{db}.sql"
+    assert "CREATE TABLE" in (staging / f"{db}.sql").read_text()

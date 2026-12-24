@@ -301,7 +301,7 @@ class Stack:
 
     def stop(self) -> None:
         for c in self.containers:
-            docker("rm", "-f", c, check=False)
+            docker("rm", "-f", "-v", c, check=False)
         for v in self.volumes:
             docker("volume", "rm", "-f", v, check=False)
         docker("network", "rm", self.net, check=False)

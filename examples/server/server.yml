@@ -2,28 +2,53 @@
 # fields name environment variables. Report tokens are minted in the UI (Jobs → New job)
 # or with `backup-ledger-server token new --job <job>`; only their hashes are stored,
 # in the database.
+#
+# lifecycle_hide_after: the bucket's lifecycle "hide after" age (B2
+# daysFromUploadingToHiding, S3 Expiration days). Hide markers the rule places on
+# schedule are then expected, not tamper (design §6.3). Leave it unset and every marker
+# is a finding. lifecycle_slack (default 2d) is how late the provider may run the rule.
 buckets:
+  # - name: backups-example-frequent      # optional: only for sub-daily jobs
+  #   endpoint: https://s3.example.com
+  #   region: us-example-1
+  #   key_id_env: BL_LIST_FREQUENT_KEY_ID
+  #   key_env: BL_LIST_FREQUENT_KEY
+  #   lifecycle_hide_after: 3d
   - name: backups-example-daily
     endpoint: https://s3.example.com
     region: us-example-1
     key_id_env: BL_LIST_DAILY_KEY_ID
     key_env: BL_LIST_DAILY_KEY
+    lifecycle_hide_after: 30d
   - name: backups-example-weekly
     endpoint: https://s3.example.com
     region: us-example-1
     key_id_env: BL_LIST_WEEKLY_KEY_ID
     key_env: BL_LIST_WEEKLY_KEY
+    lifecycle_hide_after: 180d
+  # - name: backups-example-long          # optional: long-horizon data (7 years)
+  #   endpoint: https://s3.example.com
+  #   region: us-example-1
+  #   key_id_env: BL_LIST_LONG_KEY_ID
+  #   key_env: BL_LIST_LONG_KEY
+  #   lifecycle_hide_after: 2557d
 defaults:
   max_upload_age_limit: 48h       # the server uses min(reported max_upload_age, this)
   overlap_alert_after: 3
   verify_interval: 1h             # list every bucket this often (and ~30 s after each report)
   realert_interval: 24h           # reminder while a problem persists
+  size_anomaly_factor: 3          # size warning: newest > 3x the largest of the last 10,
+                                  # or < 1/3 of their median; off turns it off (§6.3)
 history:
   unchanged_days: 90
   keep_days: 730
 jobs:                             # optional per-job overrides
   forgejo-db:
     grace: 15m
+  # sonarr:
+  #   lifecycle_hide_after:         # a per-prefix lifecycle rule in a shared bucket (§8)
+  #     daily: 60d
+  #   size_anomaly_factor: 5        # this job's sizes jump a lot; off turns the check off
 alerts:
   - type: ntfy
     url: https://ntfy.example.com/backups

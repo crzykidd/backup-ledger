@@ -16,7 +16,14 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 
 from backup_ledger.common.config import Duration, EnvName
 from backup_ledger.common.errors import ConfigError
@@ -27,6 +34,7 @@ from backup_ledger.common.loader import (
 )
 from backup_ledger.common.report_schema import is_job_slug
 from backup_ledger.common.schedule import validate_cron
+from backup_ledger.common.units import format_duration
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +42,29 @@ DEFAULT_DATA_DIR = "/data"
 DEFAULT_SERVER_CONFIG = "/config/server.yml"
 DB_FILENAME = "backup-ledger.db"
 SETUP_TOKEN_FILENAME = "setup-token"  # noqa: S105 - a file name
+TIER_NAMES = ("frequent", "daily", "weekly", "long")
+DAY_S = 86400
+
+
+def _anomaly_factor(value: object) -> object:
+    """``off`` (YAML also reads an unquoted off as false) disables; else a number > 1."""
+    if value is False or (isinstance(value, str) and value.strip().lower() == "off"):
+        return False
+    if value is True or not isinstance(value, int | float):
+        raise ValueError("expected a number above 1, or off")
+    if value <= 1:  # checked here: 0 would otherwise match False
+        raise ValueError("must be above 1 (use off to turn the check off)")
+    return float(value)
+
+
+# a size-anomaly factor: a number above 1, or ``off`` (stored as False)
+AnomalyFactor = Annotated[float | Literal[False], BeforeValidator(_anomaly_factor)]
+
+
+def _lifecycle_age(value: int | None) -> int | None:
+    if value is not None and value < DAY_S:
+        raise ValueError("provider lifecycle rules count whole days: use 1d or more")
+    return value
 
 
 class _Model(BaseModel):
@@ -46,6 +77,15 @@ class BucketConfig(_Model):
     region: str | None = None
     key_id_env: EnvName
     key_env: EnvName
+    # The bucket's lifecycle "hide after" age (B2 daysFromUploadingToHiding, S3
+    # Expiration days). Unset: every hide/delete marker is a tamper finding (design §6.3).
+    lifecycle_hide_after: Duration | None = None
+    lifecycle_slack: Duration = 2 * DAY_S  # how late a lifecycle hide may land
+
+    @field_validator("lifecycle_hide_after")
+    @classmethod
+    def _hide_after(cls, value: int | None) -> int | None:
+        return _lifecycle_age(value)
 
 
 class DefaultsConfig(_Model):
@@ -53,6 +93,9 @@ class DefaultsConfig(_Model):
     overlap_alert_after: int = Field(3, ge=1)
     verify_interval: Duration = 3600
     realert_interval: Duration = 24 * 3600
+    # size warning (design §6.3): newest object > factor x the largest of the previous
+    # 10, or < 1/factor of their median; off turns the check off
+    size_anomaly_factor: AnomalyFactor = 3.0
 
 
 class HistoryConfig(_Model):
@@ -64,6 +107,22 @@ class JobOverride(_Model):
     grace: Duration | None = None
     schedule_override: str | None = None
     enabled: bool | None = None
+    # per-tier lifecycle hide age for this job's prefix, for a per-prefix rule in a
+    # shared bucket; overrides the bucket's lifecycle_hide_after (design §8)
+    lifecycle_hide_after: dict[str, Duration] = Field(default_factory=dict)
+    # this job's size-warning factor, or off; unset: defaults.size_anomaly_factor
+    size_anomaly_factor: AnomalyFactor | None = None
+
+    @field_validator("lifecycle_hide_after")
+    @classmethod
+    def _lifecycle(cls, value: dict[str, int]) -> dict[str, int]:
+        bad = sorted(t for t in value if t not in TIER_NAMES)
+        if bad:
+            known = ", ".join(TIER_NAMES)
+            raise ValueError(f"unknown tier(s): {', '.join(bad)} (expected {known})")
+        for age in value.values():
+            _lifecycle_age(age)
+        return value
 
     @field_validator("schedule_override")
     @classmethod
@@ -107,6 +166,46 @@ class ServerConfig(_Model):
         if bad:
             raise ValueError(f"invalid job name(s): {', '.join(bad)}")
         return value
+
+    def warnings(self) -> list[str]:
+        """Settings that load but are probably wrong (logged on start, not fatal)."""
+        out: list[str] = []
+        cap = self.defaults.max_upload_age_limit
+        ages = [(f"buckets[{b.name}]", b.lifecycle_hide_after) for b in self.buckets]
+        ages += [
+            (f"jobs.{job}.lifecycle_hide_after.{tier}", age)
+            for job, o in self.jobs.items()
+            for tier, age in o.lifecycle_hide_after.items()
+        ]
+        for where, age in ages:
+            if age is not None and age <= cap:
+                out.append(
+                    f"{where}: lifecycle_hide_after ({format_duration(age)}) is not above "
+                    f"defaults.max_upload_age_limit ({format_duration(cap)}); the object an "
+                    "unchanged run points at may be hidden before it is replaced (design §8)"
+                )
+        return out
+
+    def size_anomaly_factor_for(self, job: str) -> float | None:
+        """The job's effective size-warning factor, or None when the check is off."""
+        override = self.jobs.get(job)
+        value = (
+            override.size_anomaly_factor
+            if override is not None and override.size_anomaly_factor is not None
+            else self.defaults.size_anomaly_factor
+        )
+        return None if value is False else float(value)
+
+    def lifecycle_for(self, job: str, tier: str, bucket: str) -> tuple[int, int] | None:
+        """``(hide_after, slack)`` seconds for a job's tier prefix, or None if not set."""
+        cfg = next((b for b in self.buckets if b.name == bucket), None)
+        override = self.jobs.get(job)
+        age = override.lifecycle_hide_after.get(tier) if override else None
+        if age is None and cfg is not None:
+            age = cfg.lifecycle_hide_after
+        if age is None:
+            return None
+        return age, cfg.lifecycle_slack if cfg is not None else 2 * DAY_S
 
 
 def _guard_secrets(text: str, source: str, environ: Mapping[str, str]) -> None:
@@ -287,6 +386,8 @@ class Settings:
             )
         if errors:
             raise ConfigError(errors)
+        for warning in config.warnings():
+            log.warning("%s", warning)
         return cls(
             data_dir=data_dir,
             config_path=config_path,

@@ -5,6 +5,174 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ---
 
+## 2026-12-24 — Size anomaly is a warning, against the recent maximum (issue #15)
+
+- **Problem.** The size check (newest object > 3x the *median* of the previous 10, kind
+  `tamper`) fired on legitimate steady growth: a repo bundle went 1.17 MB (x4) → 1.39 →
+  2.0 → 4.45 → 11.6 MB, the median lagged at about 1.2 MB, and the job read `503` and
+  alerted as tamper for about four days. This supersedes the 0.2 server-core decision
+  "Size anomaly is a tamper-level alert" below.
+- **Growth rule: compare to the max of the previous 10.** Flag when the newest is more
+  than `factor` (default 3) times the largest earlier object, at least 3 earlier. On the
+  #15 sizes the ratios are 1.2x, 1.4x, 2.2x, 2.6x: nothing fires (the median rule fired
+  at 3.8x and 9.9x). A 1.2 → 12 MB jump (10x) still fires, and once one object at the
+  new size is in the window the next same-size one no longer exceeds the max, so a step
+  clears by itself. **Rejected:** a 2x step against the previous object (the issue's
+  option 1); it would still have fired on both observed steps (2.2x, 2.6x). Rejected
+  too: an acknowledge flow (option 3); with warning severity there is nothing to clear.
+- **Shrink rule (new): below `1/factor` of the previous 10's median.** Catches a host
+  wiped or emptied before backup. The median, not the minimum, so one small object
+  doesn't lower the baseline. Same `factor`: a separate shrink factor wasn't needed for
+  the observed cases, and one knob is easier to explain.
+- **Severity: warning.** `VerifyResult.warnings` is kept apart from `findings`, so
+  `verified`, `tamper_findings` and the health logic exclude it without special cases.
+  In status it is a `warning` condition placed after the whole precedence chain and never
+  the state: a job whose only issue is a warning stays `ok` (health 200); with a real
+  problem the problem wins and the warning still rides along in `conditions`. In the UI
+  it's a *size warning* tag beside the badge (ok jobs with a warning sort just before
+  plain ok) and a **Warnings** list on the job page; it is stored in `job_findings` with
+  `kind = anomaly` (no migration). Alerts: kind `warning`, one alert when it appears and
+  a recovery when it clears, **no reminders** (every other kind is a health failure, so
+  there's no existing "non-health reminder" behaviour to copy), ntfy priority `low`. A
+  different anomaly while one is still active doesn't re-alert (same per-kind state
+  machine as everything else).
+- **Why a warning is acceptable (threat model position 1).** A write-only key can't
+  delete or overwrite older locked versions, so a planted or garbage object costs
+  storage, not restorability; markers, unreported objects and `unchanged`
+  inconsistencies stay tamper level, unchanged.
+- **Config.** `defaults.size_anomaly_factor` (default `3`) in `DefaultsConfig` rather
+  than a constant, so an operator can tune or disable it globally, and
+  `jobs.<job>.size_anomaly_factor` overrides it per job. Off is the value `off`, not a
+  separate boolean: one key, and YAML 1.1 reads an unquoted `off` as `false`, so both
+  spellings work. `0`, `1` and other values ≤ 1 are refused at load with a hint to use
+  `off` (`0` would otherwise silently mean off). The window (10) and minimum (3) stay
+  constants.
+- **History is the current version per key.** Only `is_latest` versions count, so
+  superseded versions and hidden ones (lifecycle hides before deletion, #14) neither
+  join the window nor stand in as the newest object.
+- **No security-model change.** No new rights for the agent or the server.
+
+---
+
+## 2026-12-24 — Lifecycle hides are expected pruning, not tamper (issue #14)
+
+- **Problem.** Every unacknowledged hide marker was `tamper: hide marker`, but the bucket
+  setup we document (§8, providers §2) requires lifecycle rules that hide every object
+  after N days. A real deployment's `frequent` tier (3-day hide) went red with 47 markers
+  after five days; every `daily` tier would follow at 30 days, `weekly` at 180.
+- **Where the hide age lives.** `buckets[].lifecycle_hide_after` (optional Duration,
+  whole days, ≥ `1d`) plus `buckets[].lifecycle_slack` (default `2d`), and a per-job,
+  per-tier override `jobs.<job>.lifecycle_hide_after.<tier>` for the per-prefix rules in a
+  shared bucket that §8 already allows. The bucket value covers the documented ladder
+  (one rule per bucket); the override is one dict, because without it an operator with a
+  longer per-job rule would have to leave the bucket unset (red) or set it wrong for
+  that job. Slack stays per bucket: it describes the provider's timing, not the job's.
+  Unset = today's behaviour, so nothing changes silently for existing configs.
+- **Matching rule.** A marker is expected when the version it hid was uploaded
+  `hide_after` earlier, within `[hide_after − 1 h, hide_after + slack]`. 1 h is clock
+  skew (fixed, not configurable); 2 d slack covers B2's once-a-day runs (seen ~0.5 day
+  late) and S3's round-to-midnight plus async expiry. The hidden version is the newest
+  version of the key with `last_modified ≤ marker` (with several versions, the one that
+  was current when the marker landed; a re-upload after the hide doesn't matter, so
+  `is_latest` on the marker is ignored). S3 delete markers use the same rule.
+  - **Lone marker** (no version of the key left): the upload time comes from the
+    agent's object name (`…/<YYYYMMDDTHHMMSSZ>-<run>.tar.zst.age`). The issue proposed
+    "no version → tamper"; rejected as the only rule, because lifecycle deletes the
+    hidden version a day after hiding and, at least on S3, the expired delete marker is
+    removed by a later pass, so a lone marker is a normal transient that would flap the
+    alert. A name without a parseable time stays tamper, and so does a key whose
+    versions are all newer than the marker.
+  - **Rejected:** a marker-age-only rule ("marker older than hide_after + delete days is
+    pruned"; it says nothing about when the object was uploaded), and auto-acknowledging
+    lifecycle markers (it would survive a later config fix and blur the audit log).
+- **Security argument.** A stolen write-only key (threat model position 1) can hide its
+  own files by name. Under the rule it can do so silently only for an object already at
+  the lifecycle age, which the provider is about to hide anyway, and lock ≥ lifecycle age
+  keeps that version restorable either way. Any earlier hide still alerts. `object
+  hidden` on the latest claim and the `unchanged` inconsistency check don't consult the
+  rule, so hiding what matters (the newest objects) is caught exactly as before. Key-name
+  times are written by the agent, but a host can only backdate names of objects it
+  uploads itself; for a legitimate object the version stays listed until its lock ends,
+  so the version rule (not the name) decides any early hide. Residual: a hide inside the
+  window (at most about an hour before the provider's own run) and an operator setting
+  `lifecycle_hide_after` shorter than the real rule (then real early hides go silent).
+  Recorded in the threat model.
+- **Cross-check.** A hide age at or below `defaults.max_upload_age_limit` loads but logs
+  a warning on start (§8 already says it must stay well above `max_upload_age`). A
+  warning, not an error, because the effective `max_upload_age` per job is
+  `min(reported, cap)` and is only known from reports; a per-job check at verify time
+  was rejected as noise in the verification path.
+- **UI and acknowledgement.** Expected hides raise no finding; each `verifications` row
+  gets `lifecycle_hides` (migration `0004`), shown as a column next to hide markers, and
+  `hide_markers` now counts only markers that are findings. **Acknowledge hide markers**
+  acknowledges only the markers listed as findings (before, every unacknowledged marker
+  of the job, which would have swept in dozens of lifecycle hides).
+- **Prototype check 2 evidence.** The deployment in #14 (B2, 3-day default lock, lifecycle
+  hide after 3 days, delete 1 day after hiding) shows: B2 lifecycle hides land about 3.5
+  days after upload on a 3-day rule (rules run once a day, about half a day of lag), and
+  they appear to the server's list-only key as delete markers in `ListObjectVersions`
+  (consistent with check 3). It does **not** show what lifecycle does to a still-locked
+  file, because lock equals the hide age here (the lock had just ended when the hide
+  landed), and it doesn't show whether the marker is removed with the hidden version
+  after `daysFromHidingToDeleting`: 47 markers after five days of an hourly job is
+  consistent with markers going away about a day after hiding, but skip-unchanged makes
+  the upload count unknown, so it isn't conclusive. The *unverified* markers in
+  providers §2 and design §8 stay; check 2 now also asks the lone-marker question.
+- **No security-model change.** No new rights for the agent or the server; the server
+  still only lists.
+
+---
+
+## 2026-12-24 — Commit and push to `dev` without the per-commit y/n
+
+- **What.** Deviation from `handoff-prompt-workflow` 2.0.0 step 6 ("ask `y/n`, never
+  auto-commit, never push"). Once a prompt's work is done, reviewed and `ruff` + `pytest`
+  pass, the orchestrating session commits it and pushes to `dev`, then reports. Decided
+  by the maintainer on 2026-12-13 ("you are just building the code"); this repo only
+  writes code, and deployment is a separate infra session.
+- **Still holds.** One commit per handoff prompt (the prompt file and its move into
+  `prompts/done/` bundle in); stage named paths only, never `git add -A`; never push to
+  `main`; no tag or release cut unless asked. The `CLAUDE.md` snippet stays verbatim from
+  the standard; this entry and the note in `standards.md` are the override.
+- **Why recorded now.** The rule lived only in one agent's private memory, so fresh
+  sessions and spawned agents following the snippet would ask `y/n` again, and readers
+  saw a rule the repo didn't follow. An audit on 2026-12-24 also found two commits that
+  bundled several prompts (`d4c4267`, `de28d8f`) and one 4-file fix done without a
+  prompt (`4b7183b`); those are history, and from now on it's one prompt per commit.
+- **Rejected.** Editing the `CLAUDE.md` snippet (the standard says paste it verbatim;
+  the override belongs here and in `standards.md`).
+
+---
+
+## 2026-12-13 — Server UI version badge and a per-user "what's new" notice
+
+- **What.**
+  - Build channel: both Dockerfiles take `ARG CHANNEL=dev` -> `BL_BUILD_CHANNEL`
+    (`release` | `main` | `dev`); `publish.yml` sets it from the trigger (release event,
+    push to `main`, push to `dev`). Agent image gets it too, to keep the Dockerfiles in
+    step. `ci.yml` is untouched, so CI builds report `dev`. Unset means `dev`.
+  - The notice is per user: `users.last_seen_version` (nullable, migration `0003`). It is
+    compared with the running version on `release` builds only; users are created with
+    the current version recorded, so a fresh install or a new account sees nothing, and
+    existing users see the first release's notes after upgrading.
+  - No JavaScript: the notice is a server-rendered `<dialog open>` (non-modal, styled as a
+    fixed panel) with a POST "Got it" form, which fits the strict CSP. It is rendered on
+    GET responses only (a page produced by a POST, such as the one-time token page, must
+    not be left through a redirect), and not during a forced password change.
+  - Release notes come from `CHANGELOG.md`, bundled in the wheel as
+    `backup_ledger/_CHANGELOG.md` (hatch `force-include`, plus sdist include, plus a
+    `COPY` in both build stages). One parser; a hand-rolled renderer for the changelog's
+    Markdown subset that escapes first and only emits `http(s)` links, rather than adding
+    a Markdown dependency whose raw-HTML options would need locking down.
+  - Logged-out pages show the version and the channel word, never the revision or the
+    commit link, to stay within what `/api/v1/meta` already discloses (the version).
+- **Rejected.** A `dev` badge based on `VERSION` containing a pre-release suffix (all
+  `dev` builds share the release's number, so it cannot tell them apart); a single
+  site-wide "seen" flag (a viewer would never see what an admin dismissed); a JS modal.
+- **No security-model change.** No new rights for the agent or the server.
+
+---
+
 ## 2026-12-13 — Komodo Core joins 0.1: folder mode for `dir`, a root sidecar, a 05:30 schedule
 
 - **What.**
@@ -161,7 +329,8 @@ top. One entry per decision. The why and what was rejected, not the diff.
     or after the oldest verified run was received, and is older than 15 minutes. Agents
     upload, then report, so a fresh object without a report is normal for a moment;
     objects older than the window (earlier history, lifecycle leftovers) are ignored.
-  - **Size anomaly is a tamper-level alert.** More than 3x the median of the previous 10
+  - **Size anomaly is a tamper-level alert** (superseded 2026-12-24, issue #15: now a
+    warning, see the entry at the top). More than 3x the median of the previous 10
     objects (at least 3 earlier) alerts as kind `tamper`, `anomaly:` in the reason,
     high ntfy priority. Rejected: a separate soft "warning" kind. It would need its own
     severity, channel routing and UI for a signal whose whole purpose is catching a

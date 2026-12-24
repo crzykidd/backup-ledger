@@ -22,9 +22,27 @@
       </form>
     </nav>
     {% endif %}
+    {% if build_badge.href %}<a class="build {{ build_badge.channel }}" href="{{ build_badge.href }}"{% if build_badge.title %} title="{{ build_badge.title }}"{% endif %}>{{ build_badge.text }}</a>
+    {% else %}<span class="build {{ build_badge.channel }}"{% if build_badge.title %} title="{{ build_badge.title }}"{% endif %}>{{ build_badge.text }}</span>{% endif %}
   </header>
+  {% if whats_new %}
+  <dialog open class="whats-new" aria-labelledby="whats-new-title">
+    <h2 id="whats-new-title">What's new in v{{ whats_new.version }}{% if whats_new.date %} <span class="muted">({{ whats_new.date }})</span>{% endif %}</h2>
+    {% if whats_new.html %}<div class="notes">{{ whats_new.html }}</div>
+    {% else %}<p>No release notes are bundled with this build.</p>{% endif %}
+    <p><a href="{{ whats_new.release_url }}">Release on GitHub</a></p>
+    <form method="post" action="{{ url_for('ui.release_notes_seen') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+      <button type="submit">Got it</button>
+    </form>
+  </dialog>
+  {% endif %}
   <main>
     {% block content %}{% endblock %}
   </main>
+  {% if current_user %}
+  <footer class="bottom"><a href="{{ url_for('ui.release_notes_page') }}">Release notes</a></footer>
+  {% endif %}
 </body>
 </html>

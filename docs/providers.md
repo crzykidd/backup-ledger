@@ -64,6 +64,14 @@ wins; rules run daily; day values ≥ 1; lifecycle rules don't delete a locked v
 **Unverified:** whether a still-locked file is hidden on schedule (and deleted later) or
 left alone until the lock ends — prototype check 2.
 
+**Tell the server the hide age.** In `server.yml`, set `lifecycle_hide_after` on each
+bucket to its `daysFromUploadingToHiding` (`3d`, `30d`, `180d`, `2557d` above); for a
+per-job prefix rule, set it under `jobs.<job>.lifecycle_hide_after.<tier>`. Hide markers
+the rule then creates on schedule (within 2 days after the hide age, `lifecycle_slack`)
+are counted as expected **lifecycle hides**, not `tamper: hide marker` (design §6.3).
+Leave it unset and every lifecycle hide is a tamper finding, which turns each job red
+once its finest tier reaches the hide age. Change it together with the rule.
+
 Keep the finest tier's lifecycle age (3 days for `frequent`, 30 for `daily`) well above
 the jobs' `max_upload_age` (default 24 h): an `unchanged` run points at the last
 upload in that tier, and the server checks the object is still current (design §6.3).
@@ -100,7 +108,9 @@ apply only to names under the prefix, and list requests must use that prefix.
 
 - **The write-only key can hide its own files.** Deleting by name over S3 (and
   `b2_hide_file`) only needs `writeFiles`. A hide doesn't remove the locked version;
-  restore by version still works, and the server alerts on hide markers. Exactly what
+  restore by version still works, and the server alerts on hide markers, except a hide
+  that lands when the bucket's lifecycle rule would hide that object anyway
+  (`lifecycle_hide_after`, §2). Exactly what
   an S3 `DeleteObject` without a version id does with this key is prototype check 1.
 - **Don't grant `writeFileRetentions`** to agents: it would let a compromised host
   extend locks on existing files (an irreversible cost attack in compliance mode).
@@ -126,7 +136,8 @@ Block all public access.
 Per bucket: *Expiration* of current versions after N days (creates a delete marker),
 *NoncurrentVersionExpiration* 1 day, *Expired object delete markers* removal, and
 *AbortIncompleteMultipartUpload* 1 day. Locked versions can't be removed before their
-retention ends.
+retention ends. Set the bucket's `lifecycle_hide_after` in `server.yml` to N days so
+those delete markers count as expected lifecycle hides (as for B2, §2).
 
 ### IAM policies
 

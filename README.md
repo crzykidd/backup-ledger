@@ -1,11 +1,11 @@
 # backup-ledger
 
-![version](https://img.shields.io/badge/version-0.1.0-blue) ![status](https://img.shields.io/badge/status-early%20%E2%80%94%20use%20with%20caution-orange) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-0.1.1-blue) ![status](https://img.shields.io/badge/status-early%20%E2%80%94%20use%20with%20caution-orange) ![license](https://img.shields.io/badge/license-MIT-green)
 
 Off-site backups for self-hosted services that **stay safe when the backed-up host is
 compromised**, plus a small server that tells you whether they actually happened.
 
-> **Very early: use with caution.** 0.1.0 is the first release and has had one real
+> **Very early: use with caution.** 0.1.x is the first release series and has had one real
 > deployment. Config and report formats may change before 1.0. Several provider and app
 > behaviours are still *pending* prototype checks (B2 write-only keys, object lock and
 > lifecycle rules, the Forgejo and Komodo restores; see [design §10](docs/design.md)).
@@ -75,8 +75,8 @@ R2 and MinIO have recipes with their caveats.
 Both components ship as container images on GHCR, built for `linux/amd64`:
 
 ```sh
-docker pull ghcr.io/crzykidd/backup-ledger-agent:0.1.0
-docker pull ghcr.io/crzykidd/backup-ledger-server:0.1.0
+docker pull ghcr.io/crzykidd/backup-ledger-agent:0.1.1
+docker pull ghcr.io/crzykidd/backup-ledger-server:0.1.1
 ```
 
 | Tag | Meaning |
@@ -87,7 +87,7 @@ docker pull ghcr.io/crzykidd/backup-ledger-server:0.1.0
 | `sha-<short>` | one specific commit |
 
 The examples read the tag from `BL_TAG` (default `0`, the newest 0.x release); pin an
-exact version like `0.1.0`, or use `dev` to test unreleased fixes.
+exact version like `0.1.1`, or use `dev` to test unreleased fixes.
 
 What you need:
 
@@ -105,7 +105,7 @@ The agent image bundles everything it calls (`age`, `zstd`, `pg_dump` 15/16/17, 
 MariaDB client, `sqlite3`, `curl`, `jq`) and runs as uid 10001 with no Docker socket.
 
 Without Docker, for development or a workstation restore:
-`pip install 'backup-ledger[server] @ git+https://github.com/crzykidd/backup-ledger@v0.1.0'`
+`pip install 'backup-ledger[server] @ git+https://github.com/crzykidd/backup-ledger@v0.1.1'`
 (Python 3.12+; the agent also needs `age` and `zstd` on `PATH`).
 
 ## Examples
@@ -169,6 +169,13 @@ Start from [`examples/server`](examples/server): a compose service, `server.yml`
 `.env.example`. Run it behind a reverse proxy that terminates TLS, with `BL_BASE_URL`
 set to its public URL and `BL_TRUSTED_PROXIES` to the proxy's address.
 
+In `server.yml`, list one entry per bucket under `buckets:` with its list-only key, and
+set **`lifecycle_hide_after`** to the bucket's lifecycle "hide after" age (`3d` / `30d` /
+`180d` / `2557d` for the [documented ladder](docs/providers.md)). Hide markers the
+provider places on that schedule are then counted as expected pruning; left unset, every
+hide marker is reported as tamper. A job whose prefix has its own lifecycle rule in a
+shared bucket can override it with `jobs.<job>.lifecycle_hide_after.<tier>`.
+
 1. On first start the server writes a one-time setup token to `/data/setup-token` and
    logs where it is. Read it (`docker compose exec server cat /data/setup-token`), open
    `<BL_BASE_URL>/setup` and create the first admin. (Or set `BL_ADMIN_USER` and
@@ -179,16 +186,24 @@ set to its public URL and `BL_TRUSTED_PROXIES` to the proxy's address.
    verifies it against the bucket listing (every hour and shortly after each report).
 4. Point your monitor at `/health` (all jobs) or `/health/jobs/<job>`: `200 ok`, or
    `503` with a one-line reason. Set `BL_HEALTH_TOKEN` if the server is reachable beyond
-   your LAN.
+   your LAN. A **size warning** (the newest bundle more than 3x the recent maximum, or
+   under a third of the recent median) shows on the job and alerts at low priority but
+   keeps health at `200`. Tune it with `defaults.size_anomaly_factor` or per job with
+   `jobs.<job>.size_anomaly_factor` (a number above 1, or `off`).
 5. Add ntfy or webhook channels under `alerts:` in `server.yml` and press **Alerts →
    Send test alert**.
+6. The top-right badge shows the build: `v0.1.1` for a release, `0.1.1 · dev · 1a2b3c4`
+   (amber) for `:dev` and `:latest`-from-`main` builds. After an upgrade to a new release
+   the UI shows that release's notes once per user; **Release notes** in the footer shows
+   them again.
 
 ## Development
 
 ```sh
 pip install -e '.[dev,server]'
 ruff check . && ruff format --check .
-pytest
+pytest -m 'not integration' -n auto   # unit tests, parallel
+pytest -m integration                  # needs Docker
 backup-ledger-agent config validate --config examples/forgejo-postgres/backup/agent.yml
 backup-ledger-agent config show --config examples/forgejo-postgres/backup/agent.yml
 ```
@@ -198,9 +213,31 @@ The agent image builds with `docker build -f docker/agent.Dockerfile .`; `docker
 `docker/server-smoke-test.sh <image>` checks it. `backup-ledger-server db upgrade` and
 `db check` run the migrations and the model-drift check against `BL_DATA_DIR`. `pytest -m integration tests/e2e` runs the Docker end-to-end tests (agent: Postgres,
 MinIO and the real image, including a restore; server: setup, token, report, verification
-and tamper detection).
+and tamper detection). They build the images themselves; set `BL_E2E_IMAGE` (agent) and
+`BL_E2E_SERVER_IMAGE` (server) to use prebuilt images instead, as CI does.
 
 ## What's New
+
+### v0.1.1 (2026-12-24)
+
+Fixes for two false alarms seen in production, plus a version badge.
+
+- **Lifecycle hides are no longer tamper (#14).** Hide markers placed on schedule by
+  the bucket's own lifecycle rule no longer turn every job red once its finest tier
+  passes its lifecycle age. **Set `lifecycle_hide_after` on each bucket in `server.yml`**
+  to match its lifecycle rule (`3d` / `30d` / `180d` / `2557d` for the documented
+  ladder); left unset, every marker still alerts. Early, late or unmatched markers still
+  alert.
+- **Size anomaly is a warning (#15).** The newest object is compared to the largest of
+  the previous 10, so steady growth stays quiet and a sudden spike still fires; a new
+  shrink check flags a much smaller bundle. Size warnings keep health at 200 and alert
+  once at low priority. Tune or turn off per job with `size_anomaly_factor`.
+- **Server UI:** a version badge on every page, and each user sees a new release's notes
+  once after upgrading (**Release notes** in the footer any time).
+- **Before upgrading:** back up the server's `/data` (migrations `0003` and `0004` run
+  on start, and 0.1.0 won't start on the migrated database), set `lifecycle_hide_after`
+  on every bucket to its real lifecycle age, and since size warnings no longer fail
+  `/health`, make sure their low-priority alerts reach you.
 
 ### v0.1.0 (2026-12-13)
 

@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-24
+
+**Upgrade notes:**
+
+- **Back up the server's data first** (`/data`). Migrations `0003` and `0004` run on start,
+  and the 0.1.0 image won't start on a database at `0004`, so a rollback means
+  restoring that backup.
+- **Set the lifecycle hide age on every bucket:** `lifecycle_hide_after` in `server.yml`, matching its real
+  lifecycle rule (for shared buckets, the per-job override must match the value the
+  provider actually applies). Unset, hide markers are still reported as tamper. Set too
+  short, a hide inside that window is accepted without an alert.
+- **Size anomalies no longer fail health checks.** `/health` stays 200; they send one low-priority alert (kind
+  `warning`, ntfy priority `low`, no reminders), and a second anomaly doesn't alert
+  while one is active. If you only watch `/health`, route warnings somewhere you'll see
+  them. Webhook receivers get the new `kind: "warning"`.
+
+### Fixed
+
+- Server: a size anomaly is now a **warning**, not tamper, and no longer goes red on
+  steady growth (issue #15). The newest object in a tier is compared to the **largest**
+  of the previous 10 (was: their median), so a ramp of legitimate growth stays quiet
+  while a sudden spike still fires; a new **shrink** check flags an object below 1/3 of
+  the recent median (a host emptied before backup). Only the current version of each key
+  counts. Warnings keep `/health/jobs/<job>` at 200 and runs `verified`, show as a
+  *size warning* tag on the Jobs page and a **Warnings** list on the job page, and alert
+  once as kind `warning` (ntfy priority `low`, no reminders, a recovery when cleared).
+  New `server.yml` keys: `defaults.size_anomaly_factor` (default `3`) and
+  `jobs.<job>.size_anomaly_factor` (a number above 1, or `off`).
+
+- Server: hide markers placed by the bucket's own lifecycle rule are no longer reported as
+  `tamper: hide marker`, which turned every job permanently red once its finest tier
+  passed its lifecycle age (issue #14). New optional `server.yml` field
+  `buckets[].lifecycle_hide_after` (set it to the bucket's lifecycle hide age: `3d`,
+  `30d`, `180d`, `2557d` for the documented ladder), `buckets[].lifecycle_slack`
+  (default `2d`) and, for a per-prefix rule in a shared bucket,
+  `jobs.<job>.lifecycle_hide_after.<tier>`. A marker that lands within
+  `[hide_after - 1h, hide_after + slack]` of the hidden object's upload counts as an
+  expected **lifecycle hide** (shown per verification on the job page, migration `0004`
+  adds `verifications.lifecycle_hides`); anything earlier, later or unmatched still
+  alerts, and hiding the latest claimed object still reports `object hidden`. Unset keeps
+  the old behaviour. A hide age at or below `max_upload_age_limit` logs a warning on
+  start. **Acknowledge hide markers** now acknowledges only the markers listed as
+  findings.
+
+### Added
+
+- Server UI: a version badge top right on every page. Release builds show `v0.1.0`
+  linked to the GitHub release; `:dev` and `main` builds show `0.1.0 · dev · 1a2b3c4` in
+  amber, linked to the commit. The images take a `CHANNEL` build arg (`BL_BUILD_CHANNEL`,
+  set by the publish workflow to `release`, `main` or `dev`). Logged-out pages show only
+  the version and channel.
+- Server UI: after an upgrade to a new release, each user sees that release's notes
+  (from the bundled `CHANGELOG.md`) once, with a **Got it** button, and **Release notes**
+  in the footer shows them any time. New users and dev/main builds see no popup. Adds
+  `users.last_seen_version` (migration `0003`, applied on start).
+
 ## [0.1.0] — 2026-12-13
 
 ### Added

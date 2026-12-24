@@ -8,9 +8,9 @@ one Python package, two images (`ghcr.io/crzykidd/backup-ledger-agent`,
 
 ## Project rules
 
-- **Planning phase: no application code until the design is approved.** The design in
-  [`docs/design.md`](docs/design.md) is under review. Don't add code, Dockerfiles or CI
-  until a build handoff prompt for that phase exists in `prompts/`.
+- **Design first for design changes.** 0.1.0 is released; [`docs/design.md`](docs/design.md)
+  describes what's built. New features and design changes go through a handoff prompt in
+  `prompts/` and update the design in the same commit.
 - **Generic and public.** No personal names, hostnames, domains, IPs or site-specific
   paths in code, defaults, examples or docs. Examples use `example.com`, `backups-*`
   bucket names and placeholder hosts. Site-specific deployment lives in the operator's
@@ -34,8 +34,8 @@ one Python package, two images (`ghcr.io/crzykidd/backup-ledger-agent`,
   `VERSION` holds the bare semver for both images. `CHANGELOG.md` follows Keep a
   Changelog; every operator-visible change gets an `[Unreleased]` entry in the same
   commit. Non-obvious calls go in `docs/decisions.md`, newest at top.
-- Layout (see design §3): `backup_ledger/{common,agent,agent/sources,ops,server}/`
-  (`server/` arrives in 0.2), `recipes/`, `docker/agent.Dockerfile`,
+- Layout (see design §3): `backup_ledger/{common,agent,agent/sources,ops,server}/`,
+  `recipes/`, `docker/agent.Dockerfile`,
   `docker/server.Dockerfile`, `examples/`, `tests/`, `docs/`.
 
 ## Standards

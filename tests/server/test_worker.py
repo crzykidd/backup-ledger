@@ -27,7 +27,7 @@ from backup_ledger.server.models import (  # noqa: E402
     Verification,
 )
 from backup_ledger.server.worker import prune_history  # noqa: E402
-from tests.server.conftest import do_setup, post_form  # noqa: E402
+from tests.server.conftest import BASE, do_setup, post_form  # noqa: E402
 from tests.server.stack import SECRETS, Capture, Stack, start_stub  # noqa: E402
 
 
@@ -128,6 +128,51 @@ def test_hidden_object_is_tamper_alerted_once_and_acknowledged(stack):
     ]
 
 
+def test_lifecycle_hide_is_expected_not_tamper(stack):
+    """Issue #14: a marker the bucket's lifecycle rule placed on schedule is no finding."""
+    from dataclasses import replace
+
+    from tests.server.stack import moto_lister
+
+    old, new = stack.key(), stack.key()
+    stack.put(old, 100)
+    stack.put(new, 110)
+    stack.post(stack.uploaded(old, 100, run_id="r1"))
+    stack.post(stack.uploaded(new, 110, run_id="r2"))
+    stack.hide(old)
+
+    def aged_lister(*args):
+        # moto stamps everything "now"; pretend `old` was uploaded 30 d 6 h before its marker
+        versions, markers = moto_lister(*args)
+        shift = timedelta(days=30, hours=6)
+        return [
+            replace(v, last_modified=v.last_modified - shift) if v.key == old else v
+            for v in versions
+        ], markers
+
+    stack.worker.lister = aged_lister
+    job_id = stack.job_id()
+    stack.worker.verify(job_id)
+    assert _status(stack)[0] == "tamper"  # lifecycle_hide_after unset: today's behaviour
+
+    stack.settings.config.buckets[0].lifecycle_hide_after = 30 * 86400
+    stack.worker.verify(job_id)
+    assert _status(stack) == ("ok", "ok")
+    assert _health(stack) == (200, "ok")
+    with stack.db() as s:
+        assert s.scalars(select(JobFinding)).all() == []
+        latest = s.scalars(select(Verification).order_by(Verification.id.desc())).first()
+        assert (latest.hide_markers, latest.lifecycle_hides) == (0, 1)
+
+    # The job page shows the count; acknowledging leaves lifecycle markers alone.
+    do_setup(stack.client, stack.settings)
+    page = stack.client.get("/jobs/forgejo", base_url=BASE).get_data(as_text=True)
+    assert "Lifecycle hides" in page
+    post_form(stack.client, "/jobs/forgejo/acknowledge", {}, page="/jobs/forgejo")
+    with stack.db() as s:
+        assert s.scalar(select(KnownMarker)).acknowledged_at is None
+
+
 def test_hiding_the_latest_object_is_tamper_even_when_acknowledged(stack):
     key = stack.key()
     stack.put(key, 100)
@@ -161,20 +206,50 @@ def test_unreported_object_is_tamper(stack):
     assert _status(stack) == ("tamper", "tamper: unreported object")
 
 
-def test_size_anomaly_alerts_as_tamper(stack):
-    first = None
+def _ramp_then_spike(stack):
     for i in range(5):
         key = stack.key()
         stack.put(key, 100)
         stack.post(stack.uploaded(key, 100, run_id=f"r{i}"))
-        first = first or key
     big = stack.key()
     stack.put(big, 1000)
     stack.post(stack.uploaded(big, 1000, run_id="rbig"))
+    return big
+
+
+def test_size_anomaly_is_a_warning_not_tamper(stack):
+    """Issue #15: a size spike alerts once at low priority, but health stays 200."""
+    big = _ramp_then_spike(stack)
+    job_id = stack.job_id()
+    stack.worker.verify(job_id)
+    assert _status(stack) == ("ok", "ok")
+    assert _health(stack) == (200, "ok")
+    assert [(e["event"], e["kind"]) for e in stack.webhooks()] == [("alert", "warning")]
+    assert stack.webhooks()[0]["reason"] == "anomaly: newest object 10.0x the recent maximum size"
+    with stack.db() as s:
+        rows = s.scalars(select(JobFinding)).all()
+        assert [(f.kind, f.object_key) for f in rows] == [("anomaly", big)]
+        assert s.scalar(select(Run).where(Run.run_id == "rbig")).verify_status == "verified"
+    stack.worker.verify(job_id)  # no second alert, no reminder
+    assert len(stack.webhooks()) == 1
+
+    do_setup(stack.client, stack.settings)
+    home = stack.client.get("/", base_url=BASE).get_data(as_text=True)
+    assert "size warning" in home
+    page = stack.client.get("/jobs/forgejo", base_url=BASE).get_data(as_text=True)
+    assert "Warnings" in page and "10.0x the recent maximum size" in page
+
+
+def test_size_anomaly_check_off_for_a_job(stack):
+    from backup_ledger.server.config import JobOverride
+
+    stack.settings.config.jobs["forgejo"] = JobOverride(size_anomaly_factor="off")
+    _ramp_then_spike(stack)
     stack.worker.verify(stack.job_id())
-    status, detail = _status(stack)
-    assert status == "tamper" and detail.startswith("anomaly: newest object")
-    assert [e["kind"] for e in stack.webhooks()] == ["tamper"]
+    assert _status(stack) == ("ok", "ok")
+    assert stack.webhooks() == []
+    with stack.db() as s:
+        assert s.scalars(select(JobFinding)).all() == []
 
 
 def test_missed_run_alerts_and_recovers(stack):

@@ -2,25 +2,16 @@
 # backup-ledger agent image (design §4.2.3, §4.9).
 
 # --- build stage: turn the source tree into a wheel ---------------------------------
-FROM python:3.12-slim-bookworm AS build
+FROM python:3.15-slim-bookworm AS build
 WORKDIR /src
 RUN pip install --no-cache-dir build hatchling
-COPY pyproject.toml VERSION README.md LICENSE ./
+COPY pyproject.toml VERSION README.md CHANGELOG.md LICENSE ./
 COPY backup_ledger ./backup_ledger
 COPY recipes ./recipes
 RUN python -m build --wheel --outdir /wheels
 
 # --- runtime stage -------------------------------------------------------------------
-FROM python:3.12-slim-bookworm
-
-ARG VERSION=0.0.0
-ARG REVISION=unknown
-LABEL org.opencontainers.image.title="backup-ledger-agent" \
-      org.opencontainers.image.description="backup-ledger agent: collect, age-encrypt and upload with a write-only key" \
-      org.opencontainers.image.source="https://github.com/crzykidd/backup-ledger" \
-      org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.revision="${REVISION}" \
-      org.opencontainers.image.licenses="MIT"
+FROM python:3.15-slim-bookworm
 
 # The fixed toolbox (design §4.2.3), which `command` scripts may use:
 #   sh, bash, curl, jq, sqlite3, tar, gzip, zstd, age,
@@ -55,7 +46,21 @@ RUN pip install --no-cache-dir /wheels/*.whl && rm -rf /wheels
 
 # Recipes live outside site-packages so they are easy to find and to override.
 COPY recipes /usr/share/backup-ledger/recipes
+# Build args and labels come after the expensive layers: REVISION changes on every
+# commit, and an ARG/LABEL early in the stage would invalidate every layer below it
+# (the apt installs) in the CI build cache.
+ARG VERSION=0.0.0
+ARG REVISION=unknown
+ARG CHANNEL=dev
+LABEL org.opencontainers.image.title="backup-ledger-agent" \
+      org.opencontainers.image.description="backup-ledger agent: collect, age-encrypt and upload with a write-only key" \
+      org.opencontainers.image.source="https://github.com/crzykidd/backup-ledger" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.licenses="MIT"
+
 ENV BL_BUILD_REVISION=${REVISION} \
+    BL_BUILD_CHANNEL=${CHANNEL} \
     BL_RECIPES_DIR=/usr/share/backup-ledger/recipes \
     PYTHONUNBUFFERED=1
 

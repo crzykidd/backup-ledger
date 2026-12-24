@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Release notes{% endblock %}
+{% block content %}
+<h1>Release notes</h1>
+<p>Running <code>{{ page.version }}</code>, <strong>{{ page.channel }}</strong> build{% if page.revision %}, revision <code>{{ page.revision }}</code>{% endif %}.</p>
+{% for heading, date, body in page.sections %}
+<section class="notes">
+  <h2>{{ heading }}{% if date %} <span class="muted">({{ date }})</span>{% endif %}</h2>
+  {{ body }}
+</section>
+{% else %}
+<p>No release notes are bundled with this build.</p>
+{% endfor %}
+{% endblock %}

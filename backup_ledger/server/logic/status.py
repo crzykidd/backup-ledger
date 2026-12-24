@@ -29,6 +29,11 @@ listing itself failed) ranks with ``not verified``, just after it; ``revision`` 
 revision outside the accepted range) ranks between ``failed`` and overlaps. ``awaiting``
 (no report yet) and ``disabled`` are healthy and never alert.
 
+Warnings (size anomalies, issue #15) sit below the whole chain and never set the badge:
+with nothing else wrong the state stays ``ok`` (health 200) and a ``warning`` condition
+rides along in ``conditions``, so it alerts (once, at low priority) and the pages can
+mark the job. With a real problem the problem wins and the warning is still listed.
+
 ``job_status`` returns the top state, and ``conditions``: every active condition in
 precedence order, which the alert state machine keys on (one alert state per kind).
 """
@@ -50,6 +55,7 @@ MISSED = "missed"
 FAILED = "failed"
 REVISION = "revision"
 OVERLAP = "overlap"
+WARNING = "warning"  # never a state: listed in conditions only, after PRECEDENCE
 OK = "ok"
 AWAITING = "awaiting"
 DISABLED = "disabled"
@@ -87,6 +93,10 @@ class JobStatus:
     def healthy(self) -> bool:
         return self.state in HEALTHY_STATES
 
+    @property
+    def warning(self) -> Condition | None:
+        return next((c for c in self.conditions if c.kind == WARNING), None)
+
 
 def _one_line(text: str | None) -> str:
     flat = " ".join((text or "").split())
@@ -112,6 +122,7 @@ def job_status(
         return JobStatus(DISABLED, "disabled")
 
     found: dict[str, Condition] = {}
+    warning: Condition | None = None
     if verify is not None:
         tamper = verify.tamper_findings
         if tamper:
@@ -132,6 +143,13 @@ def job_status(
                     f"verification failing: {verify.listing_errors[0]}", len(verify.listing_errors)
                 ),
                 now,
+            )
+        if verify.warnings:
+            stamps = [f.at for f in verify.warnings if f.at]
+            warning = Condition(
+                WARNING,
+                _more(verify.warnings[0].reason, len(verify.warnings)),
+                min(stamps) if stamps else now,
             )
         if verify.stale:
             found[STALE] = Condition(
@@ -157,9 +175,10 @@ def job_status(
         )
 
     ordered = tuple(found[k] for k in PRECEDENCE if k in found)
+    extra = (warning,) if warning is not None else ()
     if ordered:
         top = ordered[0]
-        return JobStatus(top.kind, top.reason, top.since, ordered)
+        return JobStatus(top.kind, top.reason, top.since, ordered + extra)
     if latest_run is None:
-        return JobStatus(AWAITING, "awaiting first report")
-    return JobStatus(OK, "ok", latest_run.at)
+        return JobStatus(AWAITING, "awaiting first report", conditions=extra)
+    return JobStatus(OK, "ok", latest_run.at, extra)

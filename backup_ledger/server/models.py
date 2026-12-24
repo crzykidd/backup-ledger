@@ -224,7 +224,9 @@ class Verification(Base):
     newest_bytes: Mapped[int | None] = mapped_column(Integer)
     newest_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     matched_run_pk: Mapped[int | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"))
-    hide_markers: Mapped[int] = mapped_column(Integer, default=0)
+    hide_markers: Mapped[int] = mapped_column(Integer, default=0)  # markers that are findings
+    # markers matched to the bucket's lifecycle rule (expected pruning, no finding)
+    lifecycle_hides: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     unknown_objects: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(32))
     detail: Mapped[str | None] = mapped_column(Text)
@@ -286,7 +288,10 @@ class KnownMarker(Base):
 
 
 class JobFinding(Base):
-    """The tamper-level findings of a job's latest verification (replaced each time)."""
+    """The findings of a job's latest verification (replaced each time).
+
+    Tamper level, plus size warnings (``kind == "anomaly"``), which never fail health.
+    """
 
     __tablename__ = "job_findings"
 
@@ -344,6 +349,8 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     password_changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # The last release whose notes this user dismissed (design §6.2); NULL = never.
+    last_seen_version: Mapped[str | None] = mapped_column(String(32))
 
     @property
     def is_admin(self) -> bool:

@@ -12,6 +12,7 @@ from backup_ledger.server.logic.alerts import (
     NtfyChannel,
     WebhookChannel,
     evaluate_alerts,
+    ntfy_priority,
     send,
     send_test,
     step,
@@ -67,6 +68,22 @@ def test_evaluate_alerts_multiple_kinds():
     assert actions == []
     actions, states = evaluate_alerts("j", states, status(), T0 + 3 * H)
     assert [(a.kind, a.event) for a in actions] == [("missed", "recovery")]
+
+
+def test_warning_alerts_once_without_reminders_and_recovers():
+    reason = "anomaly: newest object 10.0x the recent maximum size"
+    ok_with_warning = JobStatus("ok", "ok", None, (Condition("warning", reason),))
+    actions, states = evaluate_alerts("j", {}, ok_with_warning, T0)
+    assert [(a.kind, a.event) for a in actions] == [("warning", "alert")]
+    assert ntfy_priority(actions[0]) == "low"
+    for later in (H, 24 * H, 49 * H):  # no reminders, whatever the realert interval
+        actions, states = evaluate_alerts("j", states, ok_with_warning, T0 + later)
+        assert actions == []
+    actions, states = evaluate_alerts("j", states, status(), T0 + 50 * H)
+    assert [(a.kind, a.event) for a in actions] == [("warning", "recovery")]
+    # a later warning alerts again
+    actions, _ = evaluate_alerts("j", states, ok_with_warning, T0 + 51 * H)
+    assert [(a.kind, a.event) for a in actions] == [("warning", "alert")]
 
 
 def test_awaiting_and_overlap_etc_not_alerting_kinds():

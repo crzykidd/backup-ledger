@@ -1,6 +1,6 @@
 # backup-ledger — design
 
-**Status:** 0.1.0 — shipped (agent and server; very early, use with caution). Items still
+**Status:** 0.1.1 — shipped (agent and server; very early, use with caution). Items still
 marked *unverified* are pending prototype checks (§10).
 Companion docs: [threat model](threat-model.md), [providers](providers.md),
 [decisions](decisions.md).
@@ -1328,19 +1328,24 @@ buckets:                          # list-only keys, secrets from env
     region: us-west-004
     key_id_env: BL_LIST_FREQUENT_KEY_ID
     key_env: BL_LIST_FREQUENT_KEY
+    lifecycle_hide_after: 3d      # = the bucket's lifecycle hide age (§6.3, §8); optional
   - name: backups-example-daily
     endpoint: https://s3.us-west-004.backblazeb2.com
     region: us-west-004
     key_id_env: BL_LIST_DAILY_KEY_ID
     key_env: BL_LIST_DAILY_KEY
+    lifecycle_hide_after: 30d
+    lifecycle_slack: 2d           # how late the provider may run the rule (default 2d)
   - name: backups-example-weekly
     endpoint: https://s3.us-west-004.backblazeb2.com
     region: us-west-004
     key_id_env: BL_LIST_WEEKLY_KEY_ID
     key_env: BL_LIST_WEEKLY_KEY
+    lifecycle_hide_after: 180d
 defaults:
   max_upload_age_limit: 48h       # the server uses min(reported max_upload_age, this)
   overlap_alert_after: 3          # consecutive overlaps before an alert
+  size_anomaly_factor: 3          # size warning factor (§6.3): a number above 1, or off
 history:                          # server-side run-history retention (§6.7)
   unchanged_days: 90              # unchanged runs
   keep_days: 730                  # uploaded and failed runs, alert events
@@ -1350,6 +1355,9 @@ jobs:                             # optional per-job overrides; jobs are created
   sonarr:
     schedule_override: "0 4 * * *"   # e.g. before the first report
     enabled: true
+    lifecycle_hide_after:            # per-prefix lifecycle rule in a shared bucket (§8)
+      daily: 60d                     # overrides that bucket's lifecycle_hide_after
+    size_anomaly_factor: off         # or a number above 1; unset: the default
 alerts:
   - type: ntfy
     url: https://ntfy.example.com/backups
@@ -1361,6 +1369,17 @@ health:
   token_env: BL_HEALTH_TOKEN         # optional, §6.5
 ```
 
+- **`lifecycle_hide_after`** (per bucket, optional; per job and tier under `jobs:` for a
+  per-prefix rule) tells verification the provider's lifecycle hide age, so markers the
+  rule places on schedule are not tamper (§6.3). Whole days, at least `1d`. Unset keeps
+  every marker a finding. A value at or below `defaults.max_upload_age_limit` loads but
+  logs a warning on start (§8: the lifecycle age must stay well above `max_upload_age`).
+  `lifecycle_slack` (per bucket, default `2d`) is how late the rule may run.
+- **`size_anomaly_factor`** (`defaults:`, default `3`; per job under `jobs:`) sets the
+  size warning (§6.3): growth above `factor` times the largest of the previous 10
+  objects, shrink below `1/factor` of their median. A number above 1, or `off` (YAML
+  reads an unquoted `off` as false; both work) to turn the check off; `1`, `0` and
+  other values are refused at load.
 - **CLI** (`backup-ledger-server`): `serve`, `db upgrade`, `db check`,
   `token new --job <job> [--rotate]`, `token revoke --job <job>`,
   `user create [--admin] <name>`, `user reset-password <name>`, `alerts test` (sends a
@@ -1380,19 +1399,38 @@ admins also see the admin pages.
 | **Setup** (`/setup`) | first run only | Setup token, first admin's username and password; `404` afterwards |
 | **Login** (`/login`) | anyone | Username and password; generic error; lockout message |
 | **Change password** | every user | Current + new password; forced after an admin reset or for new users |
-| **Jobs** (home) | all | One row per job: name, status badge (§6.3) or *awaiting first report*, **last run** result (`uploaded` / `unchanged` / `failed` / `missed`) and time, **last change** (time of the last upload whose `content_hash` differed from the one before), **last upload**, newest object size, next due, **verified** (✓ / ✗ / pending, with age), last error, overlaps if any. Admins: **New job**, **Rotate token**, **Disable / Enable**, **Delete** (typed confirmation; deletes the job's history, never storage) |
+| **Jobs** (home) | all | One row per job: name, status badge (§6.3) or *awaiting first report*, **last run** result (`uploaded` / `unchanged` / `failed` / `missed`) and time, **last change** (time of the last upload whose `content_hash` differed from the one before), **last upload**, newest object size, next due, **verified** (✓ / ✗ / pending, with age), last error, overlaps if any, and a subtle **size warning** tag next to the badge while a size warning (§6.3) is active. Admins: **New job**, **Rotate token**, **Disable / Enable**, **Delete** (typed confirmation; deletes the job's history, never storage) |
 | **New job** / **token shown once** | admin | Job name (same rules as the agent's `job`); the minted token as `BL_REPORT_TOKEN=…`, shown once |
-| **Job detail** | all | Config summary from the latest report (recipe, sources, schedule, tiers and buckets, `skip_unchanged`), run history (paged, 50 rows a page), verification history per tier, current findings (admins get **Acknowledge hide markers**, audit-logged), the health endpoint URL (without any token). Admins also get rotate / revoke token, disable / enable, delete |
+| **Job detail** | all | Config summary from the latest report (recipe, sources, schedule, tiers and buckets, `skip_unchanged`), run history (paged, 50 rows a page), verification history per tier (with hide markers and expected **lifecycle hides**), current size **warnings** (§6.3; nothing to acknowledge), current findings (admins get **Acknowledge hide markers**, audit-logged), the health endpoint URL (without any token). Admins also get rotate / revoke token, disable / enable, delete |
 | **Run detail** | all | Timeline, per-source status and sizes, `content_hash`, object keys per tier (or, for `unchanged`, the upload it matches, with a link), agent version, redacted error |
 | **Buckets** | all | Endpoint, bucket, list-key id (last 4 characters only; the key is never shown), last listing time and result |
 | **Alerts** | all | Configured channels (the URL's host only, never a path, topic or secret), recent alert events. Admins: **Send test alert** (POST + CSRF, audit-logged) |
 | **Users** | admin | Users, roles, state, last login; create, change role, disable/enable, force password change, revoke sessions, delete |
+| **Release notes** (`/release-notes`) | all | The running version's `CHANGELOG.md` section, the build channel and revision. Dev and main builds show `[Unreleased]` plus the latest release instead |
+
+**Version badge and upgrade notice.** Every page, including login and setup, carries a
+badge top right. The images take a `CHANNEL` build arg (`BL_BUILD_CHANNEL`): `release` for
+a GitHub release, `main` for a push to `main`, `dev` for a push to `dev` (and anything built
+without the arg). A release build shows `v0.1.0` linked to its GitHub release; a `main` or
+`dev` build shows `0.1.0 · dev · 1a2b3c4` in a different colour, linked to the commit. The
+hover text is `version_string()`. Logged-out pages show the version and the channel word
+only (no revision, no commit link, no hover text), so they disclose no more than
+`/api/v1/meta`'s version. The wheel bundles `CHANGELOG.md` as `backup_ledger/_CHANGELOG.md`.
+On a `release` build, a logged-in user whose `users.last_seen_version` differs from the
+running version gets a "What's new in v<version>" panel (a no-JS `<dialog open>`) on any GET
+page, with that version's changelog section and a link to the GitHub release; **Got it**
+(POST + CSRF) records the version. Users created on a version start with it recorded, so a
+fresh install shows nothing. Dev and main builds never show the panel (their version does
+not change per build). The changelog's small Markdown subset (headings, bullets, `code`,
+bold, `http(s)` links) is rendered with everything else escaped; no raw HTML passes
+through.
 
 Run history collapses consecutive `unchanged` runs into one row ("unchanged ×23, from
 2026-12-14 01:00 UTC to 2026-12-14 23:00 UTC, against run 6f1c2c8e"), so an hourly job
 stays readable: a day of an idle hourly job reads as one upload row and one collapsed
 row. The Jobs page sorts failing jobs first (by the status precedence of §6.3), then jobs
-pending their first verification, then awaiting, ok and disabled ones. No page renders a
+pending their first verification, then awaiting, ok jobs with a size warning, ok and
+disabled ones. No page renders a
 secret, a token, a list key or an object's content; a test renders every page with known
 secret values in the environment and asserts that none appears.
 
@@ -1487,15 +1525,48 @@ claims are well-formed, the referenced object may even be fine, but the forced u
 didn't happen. `missed` is the silent agent; `not verified` is the agent whose claim
 the listing contradicts. A job's badge shows the worst current state; precedence:
 inconsistency/tamper > `not verified` > `stale` > `missed` > `failed` > overlaps > ok.
+**Warnings** (the size check below, issue #15) sit outside this chain: they never set
+the badge or fail health. A job whose only issue is a warning is `ok`
+(`/health/jobs/<job>` 200, runs stay `verified`), with a *size warning* marker on the
+Jobs page and the warning listed on the job page; alongside a real problem the problem
+sets the badge and the warning is still listed.
 
 - **Tamper signals** raise an alert even when the newest object is fine: a new
-  hide/delete marker under the job's prefix (a write-only key on B2 can hide files by
-  name — it can't delete locked versions, but hiding is a red flag), an `unchanged`
-  run pointing at a missing or hidden object (inconsistency, above), an object the agent
-  never reported, or an object far larger than the job's recent sizes. Details:
-  - **Hide markers and acknowledgement.** A marker is a finding until an admin
-    **acknowledges** it on the job page. Acknowledging stores the markers' version IDs
-    in `known_markers` and is audit-logged (`finding.acknowledged`); from then on the
+  hide/delete marker under the job's prefix that isn't the lifecycle rule's own
+  scheduled hide (a write-only key on B2 can hide files by name — it can't delete
+  locked versions, but hiding is a red flag), an `unchanged`
+  run pointing at a missing or hidden object (inconsistency, above), or an object the
+  agent never reported. An object far larger or smaller than the job's recent sizes is a
+  **warning**, not a tamper signal (below). Details:
+  - **Lifecycle hides are expected, not tamper** (issue #14). The bucket setup (§8)
+    *requires* lifecycle rules that hide every object after N days, so without this rule
+    every job would go permanently red once its finest tier passed its lifecycle age.
+    When `lifecycle_hide_after` is set for the tier's bucket (or the job's prefix, §6.1),
+    a marker is **expected pruning** and raises no finding when the version it hid was
+    uploaded `hide_after` earlier, within `[hide_after − 1 h, hide_after + slack]`
+    (slack default 2 d: B2 runs rules once a day and was seen about half a day late;
+    S3 rounds to midnight UTC and runs asynchronously). The hidden version is the newest
+    version of the same key modified at or before the marker; whether the marker is
+    still the latest version doesn't matter. If **no version of the key is left**
+    (lifecycle deletes the hidden version a day after hiding, and the marker may outlive
+    it for a while), the upload time in the agent's object name
+    (`<YYYYMMDDTHHMMSSZ>-…`, §4.3) stands in. A key with versions but none older than
+    the marker, a name without a time, a marker outside the window, or a tier without
+    `lifecycle_hide_after` keeps today's rule: `tamper: hide marker`. S3 delete markers
+    are treated the same way. Why this is safe: a stolen write-only key can only fake a
+    "lifecycle-aged" hide of an object that is already as old as the lifecycle age, which
+    the provider is about to hide anyway, and lock ≥ lifecycle age keeps the version
+    restorable either way; a hide earlier than that still alerts
+    ([threat model](threat-model.md), position 1). The `object hidden` finding on the
+    latest claim and the `unchanged` inconsistency check don't look at this rule at all:
+    a lifecycle hide of the newest claim still alerts, because it means `max_upload_age`
+    or the lifecycle age is set wrong. The job page shows expected hides per
+    verification as **Lifecycle hides** (`verifications.lifecycle_hides`), so they stay
+    visible without being findings.
+  - **Hide markers and acknowledgement.** A marker that is not expected pruning is a
+    finding until an admin **acknowledges** it on the job page. Acknowledging stores the
+    version IDs of the markers that are current findings in `known_markers` (lifecycle
+    hides are left alone) and is audit-logged (`finding.acknowledged`); from then on the
     marker is passed to verification as known. Only acknowledged markers are known:
     merely having *alerted* does not hide a marker, so a tamper status stays failing
     (with reminders) until someone looks. A reported object that is hidden *now* stays a
@@ -1505,11 +1576,26 @@ inconsistency/tamper > `not verified` > `stale` > `missed` > `failed` > overlaps
     in the verified window names, modified since the window began, is flagged once it
     is older than 15 minutes (the report may still be in flight: agents upload, then
     report). Findings clear on their own when the object leaves the window.
-  - **Size anomaly.** The newest object in a tier is flagged when it is more than 3x
-    the median of the previous 10 object sizes in that tier (needs at least 3 earlier
-    objects). Reason `anomaly: newest object 4.2x the recent median size`, alerting as
-    kind `tamper` (high priority): a poisoned or runaway dump is exactly what it exists
-    to catch, and it is cleared by the next normal-sized object.
+  - **Size anomaly (a warning).** Over the **current version of each key** in a tier
+    (hidden or superseded versions, e.g. lifecycle hides before deletion, don't count),
+    the newest object is flagged when it is more than `factor` times the **largest** of
+    the previous up to 10 objects (*growth*), or less than `1/factor` of their
+    **median** (*shrink*: a host emptied or wiped before backup); at least 3 earlier
+    objects are needed. `factor` is `defaults.size_anomaly_factor` (default 3),
+    overridable per job with `jobs.<job>.size_anomaly_factor`, and `off` turns the check
+    off (§6.1). Comparing to the maximum lets a steady ramp through (each step stays
+    under 3x the largest so far) while a sudden spike still fires; the median on the
+    shrink side means one small object doesn't lower the baseline. Reasons:
+    `anomaly: newest object 4.2x the recent maximum size`,
+    `anomaly: newest object 0.2x the recent median size`. Severity is **warning**: it
+    is stored with the findings (`job_findings.kind = anomaly`) and shown, it alerts once
+    when it appears as kind `warning` (ntfy priority `low`, no reminders, a recovery
+    when it clears), and it never fails health or makes a run `not verified`. It clears
+    on its own with the next in-range object, or when a new size becomes the norm (the
+    next same-size upload is no longer above the maximum). There is nothing to
+    acknowledge. Why a warning is enough: a write-only key can't destroy older locked
+    versions, so a planted or garbage object costs storage, not restorability, and the
+    other tamper signals (markers, unreported objects, inconsistencies) are unchanged.
 - What verification does **not** prove: that the ciphertext decrypts or that the dump is
   restorable. That's the restore test (§7.3).
 
@@ -1579,7 +1665,10 @@ inconsistency/tamper > `not verified` > `stale` > `missed` > `failed` > overlaps
   `{"event","job","kind","state","reason","at","server_url"}` (`event`: `alert`,
   `reminder`, `recovery` or `test`). Without a secret the request is unsigned.
 - **ntfy** alerts and reminders for `tamper`, `failed` and `missed` use priority `high`;
-  everything else, recoveries and tests included, `default`.
+  `warning` (size anomaly) alerts and recoveries use `low`; everything else, recoveries
+  and tests included, `default`.
+- **Warnings alert once.** Kind `warning` sends one alert when it appears and one
+  recovery when it clears, but no reminders: it is not a health failure.
 - A job that is **disabled**, or goes back to *awaiting*, recovers: its failing kinds
   send one recovery message and stop.
 - **`alerts test`** (CLI) and the admin **Send test alert** button send an `event: test`
@@ -1587,7 +1676,8 @@ inconsistency/tamper > `not verified` > `stale` > `missed` > `failed` > overlaps
 - Events: run `failed`, run `missed`, `not verified`, `stale`, inconsistency (an
   `unchanged` run pointing at a missing, hidden or different object), tamper signal,
   consecutive overlaps, agent revision outside range, verification itself failing (bad
-  list key, provider error). `unchanged` on its own never alerts.
+  list key, provider error), and size warnings (lower priority). `unchanged` on its own
+  never alerts.
 
 ### 6.7 SQLite schema sketch
 
@@ -1614,7 +1704,8 @@ run_uploads(id, run_pk, tier, bucket, object_key, etag, bytes, is_reference)
 run_sources(id, run_pk, name, type, status, bytes, files)   -- uploaded/failed runs only
 run_overlaps(id, job_id, tick_at, reported_in_run_pk)       -- only if an agent sends tick times
 verifications(id, job_id, tier, checked_at, newest_key, newest_bytes, newest_at,
-              matched_run_pk, hide_markers, unknown_objects, status, detail)
+              matched_run_pk, hide_markers, lifecycle_hides, unknown_objects, status,
+              detail)
 bucket_checks(id, bucket, checked_at, status, detail)
 alert_events(id, job_id, kind, state, sent_at, channel, detail)   -- job_id NULL for tests
 alert_states(id, job_id, kind, failing, last_sent_at, reason)      -- UNIQUE(job_id, kind)
@@ -1625,7 +1716,8 @@ restore_tests(id, job_id, tested_at, result, note)          -- 0.3
 job_tokens(id, job_id, token_sha256 UNIQUE, created_at, created_by, revoked_at,
            last_used_at)                            -- one row with revoked_at NULL per job
 users(id, username UNIQUE, password_hash, role, disabled, must_change_password,
-      created_at, password_changed_at, last_login_at)
+      created_at, password_changed_at, last_login_at,
+      last_seen_version)               -- last release notes dismissed; NULL = never
 sessions(id, id_sha256 UNIQUE, user_id, csrf_token, created_at, last_seen_at, ip)
 login_attempts(id, kind, key, failures, window_started_at, last_failure_at, lockouts,
                locked_until)                        -- UNIQUE(kind, key); kind = user | ip
@@ -1652,9 +1744,9 @@ audit_log(id, at, actor, ip, action, target, detail)
 
 Migrations via Alembic from the first server release (the code-checkin standard's
 migration check applies): `0001` is the initial schema, `0002` adds `alert_states`,
-`known_markers` and `job_findings`. `job_findings` is the tamper-level findings of a
-job's latest verification, replaced each time; `verifications` has one row per tier per
-verification.
+`known_markers` and `job_findings`. `job_findings` is the tamper-level findings and size
+warnings (`kind = anomaly`) of a job's latest verification, replaced each time;
+`verifications` has one row per tier per verification.
 
 ### 6.8 The server's own backup
 
@@ -1870,6 +1962,11 @@ retention is set **per bucket**, so each tier is a bucket (§4.6).
 - `max_upload_age` (default 24 h) must stay well below the finest tier's lock and
   lifecycle age (3 days here), so the object an `unchanged` run points to still exists
   when the server verifies it (§6.3).
+- Set `lifecycle_hide_after` on each bucket in `server.yml` to the bucket's lifecycle
+  hide age (3d / 30d / 180d / 2557d here), so the markers the rule creates read as
+  expected pruning rather than tamper (§6.3). For a per-prefix rule in a shared bucket,
+  set it per job and tier under `jobs:` (§6.1). If the two disagree, every lifecycle
+  hide is a `tamper: hide marker` finding again, which is loud but safe.
 - Lifecycle rules don't delete a locked version, so lock ≥ lifecycle age guarantees the
   floor even if a rule is misconfigured. (Whether B2 lifecycle **hides** a still-locked
   file early and then waits, or waits to hide, is **Unverified** — either way the version
@@ -1972,7 +2069,12 @@ with the exact key capabilities the design uses. Record results in
 2. **Lifecycle + default lock per bucket.** Bucket with Object Lock, default retention
    1 day (test), lifecycle hide after 1 day / delete 1 day after hide. Upload, watch it
    for 3–4 days: locked version can't be deleted with an admin key before expiry; it is
-   gone after. Confirm what the lifecycle does to a still-locked file.
+   gone after. Confirm what the lifecycle does to a still-locked file, and whether the
+   hide marker is removed together with the hidden version after
+   `daysFromHidingToDeleting` or lingers alone for a while (the lifecycle-hide rule, §6.3,
+   falls back to the time in the object name for a lone marker). Partial real-world
+   evidence (issue #14, see decisions 2026-12-24): lifecycle hides land about 3.5 days
+   after upload on a 3-day rule.
 3. **List-only key.** `listFiles` only, bucket-restricted: `ListObjectVersions` works and
    shows hide markers; `GetObject` fails.
 4. **Home Assistant scheduled backups in a container install.** Automatic backups
@@ -2031,7 +2133,7 @@ with the exact key capabilities the design uses. Record results in
 | **0.1** | Agent: `postgres`, `mysql`, `sqlite`, `files`, `dir`, `command` sources; source registry (entry points); recipe loading and the 0.1 recipes (`forgejo-postgres`, `forgejo-mysql`, `komodo`); manifest + `content_hash`; **skip-unchanged** with `max_upload_age`; the **tier ladder** (`frequent` / `daily` / `weekly` / `long`) with due tiers; `age`; S3 `PutObject` (B2 reference); local keep-N; `keycheck` (§4.11) and the `check` source preflight (§4.12); state-dir startup check; `/healthz` + `/status`; built-in scheduler (interval-scaled jitter, overlap recording) + `run --once`; report outbox (sends if `report.url` is set, server not required). CI per the code-checkin standard for the agent image, including recipe validation. No `restore` command: restores follow the manual procedure (§7.0). | A Forgejo stack on Postgres (an hourly `forgejo-db` job plus a nightly full `forgejo` job); a Forgejo-on-MySQL test stack validates the `mysql` recipe; a Komodo Core stack validates `dir` folder mode |
 | **0.2** | Server: local accounts with a hardened first-run setup (§6.1), report API, jobs and report tokens minted in the UI/CLI (hashes in the database), bucket verification with list-only keys, **accounting for `unchanged` runs** (verified-unchanged, inconsistency alert, `stale`, per-tier upload-interval checks), missed-run detection with interval-scaled grace and overlap alerts, read-only jobs/job/run pages (last change / last upload, collapsed `unchanged` history), run-history retention, `backup-ledger-server token new`, per-job + overall health endpoints, webhook + ntfy alerts. Server image + Alembic. | Same jobs, now reporting |
 | **0.3** | `http` source; `restore` command (+ `--local`); the key helper (`backup-ledger keys create`, B2); optional `local_dir` second destination; restore-test tracking | Apps that need `http` (e.g. *arr API-triggered backups), document stacks |
-| **Later** | Several jobs (or schedules) in one agent config (decision 13); a TOTP second factor, then OIDC; PVE/PBS notification webhooks so guest backups show in the same table; more provider recipes tested (S3, R2, MinIO) and in the key helper; server-side size-anomaly checks | — |
+| **Later** | Several jobs (or schedules) in one agent config (decision 13); a TOTP second factor, then OIDC; PVE/PBS notification webhooks so guest backups show in the same table; more provider recipes tested (S3, R2, MinIO) and in the key helper | — |
 
 **Recipes beyond Forgejo** (Gitea, Home Assistant, Sonarr, Radarr, and others) aren't
 tied to a phase. Each is a YAML-only addition in a later minor release (0.1.x or 0.2.x)

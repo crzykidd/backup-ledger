@@ -30,6 +30,7 @@ dev = [
   "pytest>=8",
   "ruff>=0.6",
   "moto[s3]>=5",
+  "pytest-xdist>=3.5",
 ]
 
 [project.scripts]
@@ -55,9 +56,10 @@ packages = ["backup_ledger"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "recipes" = "backup_ledger/_recipes"
+"CHANGELOG.md" = "backup_ledger/_CHANGELOG.md"  # release notes shown by the server UI
 
 [tool.hatch.build.targets.sdist]
-include = ["backup_ledger", "recipes", "VERSION", "README.md", "LICENSE", "pyproject.toml"]
+include = ["backup_ledger", "recipes", "VERSION", "README.md", "CHANGELOG.md", "LICENSE", "pyproject.toml"]
 
 [tool.ruff]
 line-length = 100
@@ -74,4 +76,5 @@ testpaths = ["tests"]
 markers = [
   "config_validation: validates every example agent.yml and every recipe (CI check 'Config validation')",
   "integration: needs Docker; skipped when unavailable",
+  "dbs(*kinds): shared DB containers (postgres, mysql, mariadb) to start up front, in parallel",
 ]
