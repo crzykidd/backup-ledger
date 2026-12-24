@@ -262,7 +262,20 @@ def test_dismiss_needs_csrf_and_origin(monkeypatch, app, admin_client):
 
 
 @pytest.mark.parametrize(
-    "target", ["https://evil.example/", "//evil.example/", "/\\evil.example", "jobs"]
+    "target",
+    [
+        "https://evil.example/",
+        "//evil.example/",
+        "/\\evil.example",
+        "\\\\evil.example",
+        "/\t/evil.example",
+        "/\n/evil.example",
+        "/\r//evil.example",
+        " //evil.example",
+        "javascript:alert(1)",
+        "jobs",
+        "",
+    ],
 )
 def test_dismiss_redirect_stays_on_site(monkeypatch, admin_client, target):
     _env(monkeypatch, "release")
@@ -275,6 +288,20 @@ def test_dismiss_redirect_stays_on_site(monkeypatch, admin_client, target):
     )
     assert resp.status_code == 302
     assert resp.headers["Location"] == "/"
+
+
+@pytest.mark.parametrize("target", ["/", "/jobs", "/jobs/example?tab=runs", "/account/password"])
+def test_dismiss_redirect_returns_to_same_site_path(monkeypatch, admin_client, target):
+    _env(monkeypatch, "release")
+    token = csrf_from(admin_client.get("/", base_url=BASE).get_data(as_text=True))
+    resp = admin_client.post(
+        "/release-notes/seen",
+        data={"csrf_token": token, "next": target},
+        headers={"Origin": BASE},
+        base_url=BASE,
+    )
+    assert resp.status_code == 302
+    assert resp.headers["Location"] == target
 
 
 def test_notice_escapes_changelog_html(monkeypatch, app, admin_client):
