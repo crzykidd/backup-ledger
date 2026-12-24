@@ -5,6 +5,55 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ---
 
+## 2026-12-24 — Size anomaly is a warning, against the recent maximum (issue #15)
+
+- **Problem.** The size check (newest object > 3x the *median* of the previous 10, kind
+  `tamper`) fired on legitimate steady growth: a repo bundle went 1.17 MB (x4) → 1.39 →
+  2.0 → 4.45 → 11.6 MB, the median lagged at about 1.2 MB, and the job read `503` and
+  alerted as tamper for about four days. This supersedes the 0.2 server-core decision
+  "Size anomaly is a tamper-level alert" below.
+- **Growth rule: compare to the max of the previous 10.** Flag when the newest is more
+  than `factor` (default 3) times the largest earlier object, at least 3 earlier. On the
+  #15 sizes the ratios are 1.2x, 1.4x, 2.2x, 2.6x: nothing fires (the median rule fired
+  at 3.8x and 9.9x). A 1.2 → 12 MB jump (10x) still fires, and once one object at the
+  new size is in the window the next same-size one no longer exceeds the max, so a step
+  clears by itself. **Rejected:** a 2x step against the previous object (the issue's
+  option 1); it would still have fired on both observed steps (2.2x, 2.6x). Rejected
+  too: an acknowledge flow (option 3); with warning severity there is nothing to clear.
+- **Shrink rule (new): below `1/factor` of the previous 10's median.** Catches a host
+  wiped or emptied before backup. The median, not the minimum, so one small object
+  doesn't lower the baseline. Same `factor`: a separate shrink factor wasn't needed for
+  the observed cases, and one knob is easier to explain.
+- **Severity: warning.** `VerifyResult.warnings` is kept apart from `findings`, so
+  `verified`, `tamper_findings` and the health logic exclude it without special cases.
+  In status it is a `warning` condition placed after the whole precedence chain and never
+  the state: a job whose only issue is a warning stays `ok` (health 200); with a real
+  problem the problem wins and the warning still rides along in `conditions`. In the UI
+  it's a *size warning* tag beside the badge (ok jobs with a warning sort just before
+  plain ok) and a **Warnings** list on the job page; it is stored in `job_findings` with
+  `kind = anomaly` (no migration). Alerts: kind `warning`, one alert when it appears and
+  a recovery when it clears, **no reminders** (every other kind is a health failure, so
+  there's no existing "non-health reminder" behaviour to copy), ntfy priority `low`. A
+  different anomaly while one is still active doesn't re-alert (same per-kind state
+  machine as everything else).
+- **Why a warning is acceptable (threat model position 1).** A write-only key can't
+  delete or overwrite older locked versions, so a planted or garbage object costs
+  storage, not restorability; markers, unreported objects and `unchanged`
+  inconsistencies stay tamper level, unchanged.
+- **Config.** `defaults.size_anomaly_factor` (default `3`) in `DefaultsConfig` rather
+  than a constant, so an operator can tune or disable it globally, and
+  `jobs.<job>.size_anomaly_factor` overrides it per job. Off is the value `off`, not a
+  separate boolean: one key, and YAML 1.1 reads an unquoted `off` as `false`, so both
+  spellings work. `0`, `1` and other values ≤ 1 are refused at load with a hint to use
+  `off` (`0` would otherwise silently mean off). The window (10) and minimum (3) stay
+  constants.
+- **History is the current version per key.** Only `is_latest` versions count, so
+  superseded versions and hidden ones (lifecycle hides before deletion, #14) neither
+  join the window nor stand in as the newest object.
+- **No security-model change.** No new rights for the agent or the server.
+
+---
+
 ## 2026-12-24 — Lifecycle hides are expected pruning, not tamper (issue #14)
 
 - **Problem.** Every unacknowledged hide marker was `tamper: hide marker`, but the bucket
@@ -280,7 +329,8 @@ top. One entry per decision. The why and what was rejected, not the diff.
     or after the oldest verified run was received, and is older than 15 minutes. Agents
     upload, then report, so a fresh object without a report is normal for a moment;
     objects older than the window (earlier history, lifecycle leftovers) are ignored.
-  - **Size anomaly is a tamper-level alert.** More than 3x the median of the previous 10
+  - **Size anomaly is a tamper-level alert** (superseded 2026-12-24, issue #15: now a
+    warning, see the entry at the top). More than 3x the median of the previous 10
     objects (at least 3 earlier) alerts as kind `tamper`, `anomaly:` in the reason,
     high ntfy priority. Rejected: a separate soft "warning" kind. It would need its own
     severity, channel routing and UI for a signal whose whole purpose is catching a

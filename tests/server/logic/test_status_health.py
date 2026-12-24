@@ -4,6 +4,7 @@ from backup_ledger.server.logic.health import job_health, overall_health
 from backup_ledger.server.logic.schedule import ScheduleResult
 from backup_ledger.server.logic.status import RunInfo, job_status
 from backup_ledger.server.logic.verify import (
+    KIND_ANOMALY,
     KIND_INCONSISTENT,
     KIND_TAMPER,
     Finding,
@@ -146,3 +147,26 @@ def test_overall_health():
     assert code == 503
     assert body.splitlines() == ["beta: stale: no upload for 50h", "zeta: missed run (due 03:30)"]
     assert overall_health({"x": st(enabled=False, schedule=sched(missed=True))})[0] == 200
+
+
+SIZE_WARNING = Finding(
+    KIND_ANOMALY, "newest object 10.0x the recent maximum size", "daily", "j/daily/x", NOW
+)
+
+
+def test_size_warning_alone_keeps_the_job_ok_and_healthy():
+    s = st(verify=VerifyResult(warnings=(SIZE_WARNING,)))
+    assert (s.state, s.reason) == ("ok", "ok") and s.healthy
+    assert s.warning is not None
+    assert s.warning.reason == "anomaly: newest object 10.0x the recent maximum size"
+    assert [c.kind for c in s.conditions] == ["warning"]
+    assert job_health(s) == (200, "ok")
+    assert overall_health({"j": s}) == (200, "ok")
+
+
+def test_tamper_outranks_a_size_warning():
+    tamper = Finding(KIND_TAMPER, "hide marker", "daily", "j/daily/y", NOW)
+    s = st(verify=VerifyResult(findings=(tamper,), warnings=(SIZE_WARNING,)))
+    assert (s.state, s.reason) == ("tamper", "tamper: hide marker")
+    assert [c.kind for c in s.conditions] == ["tamper", "warning"]
+    assert job_health(s) == (503, "tamper: hide marker")

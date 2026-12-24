@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Server: a size anomaly is now a **warning**, not tamper, and no longer goes red on
+  steady growth (issue #15). The newest object in a tier is compared to the **largest**
+  of the previous 10 (was: their median), so a ramp of legitimate growth stays quiet
+  while a sudden spike still fires; a new **shrink** check flags an object below 1/3 of
+  the recent median (a host emptied before backup). Only the current version of each key
+  counts. Warnings keep `/health/jobs/<job>` at 200 and runs `verified`, show as a
+  *size warning* tag on the Jobs page and a **Warnings** list on the job page, and alert
+  once as kind `warning` (ntfy priority `low`, no reminders, a recovery when cleared).
+  New `server.yml` keys: `defaults.size_anomaly_factor` (default `3`) and
+  `jobs.<job>.size_anomaly_factor` (a number above 1, or `off`).
+
 - Server: hide markers placed by the bucket's own lifecycle rule are no longer reported as
   `tamper: hide marker`, which turned every job permanently red once its finest tier
   passed its lifecycle age (issue #14). New optional `server.yml` field

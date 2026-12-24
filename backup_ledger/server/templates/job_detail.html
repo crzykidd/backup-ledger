@@ -3,7 +3,7 @@
 {% block content %}
 <h1>{{ job.slug }}
   {% if not job.enabled %}<span class="badge muted">disabled</span>
-  {% else %}<span class="badge {{ css }}">{{ state }}</span>{% endif %}</h1>
+  {% else %}<span class="badge {{ css }}">{{ state }}</span>{% if warnings %} <span class="tag">size warning</span>{% endif %}{% endif %}</h1>
 <p>{{ reason }}</p>
 
 {% if current_user.is_admin %}
@@ -63,6 +63,19 @@
   <tbody>
   {% for src in source_run.sources|sort(attribute='name') %}
     <tr><td>{{ src.name }}</td><td>{{ src.type }}</td><td>{{ src.status }}</td><td>{{ src.bytes|size }}</td><td>{{ src.files if src.files is not none else '-' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+{% if warnings %}
+<h2>Warnings</h2>
+<p>Size warnings don't fail health or verification. They clear themselves when the next upload is back in range, or once a new size becomes the norm.</p>
+<table>
+  <thead><tr><th scope="col">Warning</th><th scope="col">Tier</th><th scope="col">Object</th><th scope="col">When</th></tr></thead>
+  <tbody>
+  {% for f in warnings %}
+    <tr><td>{{ f.reason }}</td><td>{{ f.tier or '-' }}</td><td><code>{{ f.object_key or '-' }}</code></td><td>{{ f.found_at|dt }}</td></tr>
   {% endfor %}
   </tbody>
 </table>

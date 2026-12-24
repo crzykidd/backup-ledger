@@ -432,6 +432,7 @@ class Worker:
                     grace=grace,
                     max_upload_age=effective,
                     known_marker_ids=known,
+                    size_anomaly_factor=self.settings.config.size_anomaly_factor_for(job.slug),
                 )
             )
             self._store(s, job, runs, listings, result, now)
@@ -478,7 +479,7 @@ class Worker:
                     )
 
         s.execute(delete(JobFinding).where(JobFinding.job_id == job.id))
-        for f in result.tamper_findings:
+        for f in (*result.tamper_findings, *result.warnings):  # warnings: kind "anomaly"
             s.add(
                 JobFinding(
                     job_id=job.id,
@@ -525,7 +526,8 @@ class Worker:
                     f"newest object {fmt_age(age.age)} old" if age.age is not None else "no object"
                 )
             else:
-                status, detail = lv.VERIFIED, ""
+                warned = [w for w in result.warnings if w.tier == item.tier]
+                status, detail = lv.VERIFIED, warned[0].reason if warned else ""
             newest = next(
                 (v for v in item.versions if age and v.key == age.newest_key and v.is_latest), None
             )

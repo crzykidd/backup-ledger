@@ -179,3 +179,26 @@ def test_lifecycle_at_or_below_the_upload_age_cap_warns(tmp_path, caplog):
     with caplog.at_level("WARNING", logger="backup_ledger.server.config"):
         Settings.from_env({"BL_SERVER_CONFIG": str(path), "BL_DATA_DIR": str(tmp_path)})
     assert any("lifecycle_hide_after (2d)" in r.message for r in caplog.records)
+
+
+def test_size_anomaly_factor_default_override_and_off():
+    cfg = parse_server_config(
+        "jobs:\n  a:\n    size_anomaly_factor: 5\n  b:\n    size_anomaly_factor: off\n"
+        "  c:\n    grace: 15m\n"
+    )
+    assert cfg.defaults.size_anomaly_factor == 3
+    assert cfg.size_anomaly_factor_for("a") == 5
+    assert cfg.size_anomaly_factor_for("b") is None
+    assert cfg.size_anomaly_factor_for("c") == 3
+    assert cfg.size_anomaly_factor_for("unknown") == 3
+    off = parse_server_config("defaults:\n  size_anomaly_factor: 'off'\n")
+    assert off.size_anomaly_factor_for("a") is None
+
+
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [("1", "above 1"), ("0", "above 1"), ("-2", "above 1"), ("on", "or off"), ("big", "or off")],
+)
+def test_size_anomaly_factor_bad_values(value, match):
+    with pytest.raises(ConfigError, match=match):
+        parse_server_config(f"jobs:\n  a:\n    size_anomaly_factor: {value}\n")

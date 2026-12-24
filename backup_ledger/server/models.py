@@ -288,7 +288,10 @@ class KnownMarker(Base):
 
 
 class JobFinding(Base):
-    """The tamper-level findings of a job's latest verification (replaced each time)."""
+    """The findings of a job's latest verification (replaced each time).
+
+    Tamper level, plus size warnings (``kind == "anomaly"``), which never fail health.
+    """
 
     __tablename__ = "job_findings"
 

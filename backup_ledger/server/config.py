@@ -16,7 +16,14 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 
 from backup_ledger.common.config import Duration, EnvName
 from backup_ledger.common.errors import ConfigError
@@ -37,6 +44,21 @@ DB_FILENAME = "backup-ledger.db"
 SETUP_TOKEN_FILENAME = "setup-token"  # noqa: S105 - a file name
 TIER_NAMES = ("frequent", "daily", "weekly", "long")
 DAY_S = 86400
+
+
+def _anomaly_factor(value: object) -> object:
+    """``off`` (YAML also reads an unquoted off as false) disables; else a number > 1."""
+    if value is False or (isinstance(value, str) and value.strip().lower() == "off"):
+        return False
+    if value is True or not isinstance(value, int | float):
+        raise ValueError("expected a number above 1, or off")
+    if value <= 1:  # checked here: 0 would otherwise match False
+        raise ValueError("must be above 1 (use off to turn the check off)")
+    return float(value)
+
+
+# a size-anomaly factor: a number above 1, or ``off`` (stored as False)
+AnomalyFactor = Annotated[float | Literal[False], BeforeValidator(_anomaly_factor)]
 
 
 def _lifecycle_age(value: int | None) -> int | None:
@@ -71,6 +93,9 @@ class DefaultsConfig(_Model):
     overlap_alert_after: int = Field(3, ge=1)
     verify_interval: Duration = 3600
     realert_interval: Duration = 24 * 3600
+    # size warning (design §6.3): newest object > factor x the largest of the previous
+    # 10, or < 1/factor of their median; off turns the check off
+    size_anomaly_factor: AnomalyFactor = 3.0
 
 
 class HistoryConfig(_Model):
@@ -85,6 +110,8 @@ class JobOverride(_Model):
     # per-tier lifecycle hide age for this job's prefix, for a per-prefix rule in a
     # shared bucket; overrides the bucket's lifecycle_hide_after (design §8)
     lifecycle_hide_after: dict[str, Duration] = Field(default_factory=dict)
+    # this job's size-warning factor, or off; unset: defaults.size_anomaly_factor
+    size_anomaly_factor: AnomalyFactor | None = None
 
     @field_validator("lifecycle_hide_after")
     @classmethod
@@ -158,6 +185,16 @@ class ServerConfig(_Model):
                     "unchanged run points at may be hidden before it is replaced (design §8)"
                 )
         return out
+
+    def size_anomaly_factor_for(self, job: str) -> float | None:
+        """The job's effective size-warning factor, or None when the check is off."""
+        override = self.jobs.get(job)
+        value = (
+            override.size_anomaly_factor
+            if override is not None and override.size_anomaly_factor is not None
+            else self.defaults.size_anomaly_factor
+        )
+        return None if value is False else float(value)
 
     def lifecycle_for(self, job: str, tier: str, bucket: str) -> tuple[int, int] | None:
         """``(hide_after, slack)`` seconds for a job's tier prefix, or None if not set."""

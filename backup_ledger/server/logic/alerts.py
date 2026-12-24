@@ -3,6 +3,8 @@
 State machine, per ``(job, kind)``: ok -> failing sends one ``alert``; while failing a
 ``reminder`` goes out every ``realert_interval`` (default 24 h); failing -> ok sends one
 ``recovery``. Pure: previous state + current status in, actions + new state out.
+``warning`` (size anomalies, issue #15) alerts once when it appears, at low priority,
+and sends no reminders: it is not a health failure.
 
 Webhook requests carry ``X-Backup-Ledger-Timestamp`` (Unix seconds at send time) and, with
 a secret, ``X-Backup-Ledger-Signature: sha256=<HMAC-SHA256 over "<timestamp>.<body>">``.
@@ -34,14 +36,27 @@ from .status import (
     STALE,
     TAMPER,
     VERIFICATION_FAILING,
+    WARNING,
     JobStatus,
 )
 
 log = logging.getLogger("backup_ledger.server.alerts")
 
-KINDS = (FAILED, MISSED, NOT_VERIFIED, TAMPER, STALE, OVERLAP, REVISION, VERIFICATION_FAILING)
+KINDS = (
+    FAILED,
+    MISSED,
+    NOT_VERIFIED,
+    TAMPER,
+    STALE,
+    OVERLAP,
+    REVISION,
+    VERIFICATION_FAILING,
+    WARNING,
+)
 DEFAULT_REALERT_INTERVAL = timedelta(hours=24)
 HIGH_PRIORITY_KINDS = (TAMPER, FAILED, MISSED)
+LOW_PRIORITY_KINDS = (WARNING,)
+NO_REMINDER_KINDS = (WARNING,)  # not a health failure: one alert when it appears
 DEFAULT_TIMEOUT = 10.0
 
 EVENT_ALERT = "alert"
@@ -89,7 +104,9 @@ def step(
                 AlertAction(EVENT_ALERT, job, kind, "failing", reason, now),
                 AlertState(True, now, reason),
             )
-        if prev.last_sent_at is None or now - prev.last_sent_at >= realert_interval:
+        if kind not in NO_REMINDER_KINDS and (
+            prev.last_sent_at is None or now - prev.last_sent_at >= realert_interval
+        ):
             return (
                 AlertAction(EVENT_REMINDER, job, kind, "failing", reason, now),
                 AlertState(True, now, reason),
@@ -197,6 +214,8 @@ def build_webhook_request(
 def ntfy_priority(action: AlertAction) -> str:
     if action.event in (EVENT_ALERT, EVENT_REMINDER) and action.kind in HIGH_PRIORITY_KINDS:
         return "high"
+    if action.kind in LOW_PRIORITY_KINDS:
+        return "low"
     return "default"
 
 

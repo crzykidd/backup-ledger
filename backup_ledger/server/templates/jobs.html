@@ -18,7 +18,7 @@
     <tr>
       <td><a href="{{ url_for('ui.job_detail', slug=job.slug) }}">{{ job.slug }}</a>{% if not job.enabled %} <span class="tag">disabled</span>{% endif %}</td>
       <td>{% if not job.enabled %}<span class="badge muted">disabled</span>
-        {% else %}<span class="badge {{ item.css }}">{{ item.state }}</span>
+        {% else %}<span class="badge {{ item.css }}">{{ item.state }}</span>{% if item.warning %} <span class="tag" title="{{ item.warning }}">size warning</span>{% endif %}
         <div class="reason">{{ item.reason }}</div>{% endif %}</td>
       <td>{{ item.last_result }}{% if item.last %}<div class="reason">{{ item.last.received_at|ago }}</div>{% endif %}</td>
       <td>{{ item.change.started_at|dt if item.change else '-' }}</td>

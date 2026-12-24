@@ -206,20 +206,50 @@ def test_unreported_object_is_tamper(stack):
     assert _status(stack) == ("tamper", "tamper: unreported object")
 
 
-def test_size_anomaly_alerts_as_tamper(stack):
-    first = None
+def _ramp_then_spike(stack):
     for i in range(5):
         key = stack.key()
         stack.put(key, 100)
         stack.post(stack.uploaded(key, 100, run_id=f"r{i}"))
-        first = first or key
     big = stack.key()
     stack.put(big, 1000)
     stack.post(stack.uploaded(big, 1000, run_id="rbig"))
+    return big
+
+
+def test_size_anomaly_is_a_warning_not_tamper(stack):
+    """Issue #15: a size spike alerts once at low priority, but health stays 200."""
+    big = _ramp_then_spike(stack)
+    job_id = stack.job_id()
+    stack.worker.verify(job_id)
+    assert _status(stack) == ("ok", "ok")
+    assert _health(stack) == (200, "ok")
+    assert [(e["event"], e["kind"]) for e in stack.webhooks()] == [("alert", "warning")]
+    assert stack.webhooks()[0]["reason"] == "anomaly: newest object 10.0x the recent maximum size"
+    with stack.db() as s:
+        rows = s.scalars(select(JobFinding)).all()
+        assert [(f.kind, f.object_key) for f in rows] == [("anomaly", big)]
+        assert s.scalar(select(Run).where(Run.run_id == "rbig")).verify_status == "verified"
+    stack.worker.verify(job_id)  # no second alert, no reminder
+    assert len(stack.webhooks()) == 1
+
+    do_setup(stack.client, stack.settings)
+    home = stack.client.get("/", base_url=BASE).get_data(as_text=True)
+    assert "size warning" in home
+    page = stack.client.get("/jobs/forgejo", base_url=BASE).get_data(as_text=True)
+    assert "Warnings" in page and "10.0x the recent maximum size" in page
+
+
+def test_size_anomaly_check_off_for_a_job(stack):
+    from backup_ledger.server.config import JobOverride
+
+    stack.settings.config.jobs["forgejo"] = JobOverride(size_anomaly_factor="off")
+    _ramp_then_spike(stack)
     stack.worker.verify(stack.job_id())
-    status, detail = _status(stack)
-    assert status == "tamper" and detail.startswith("anomaly: newest object")
-    assert [e["kind"] for e in stack.webhooks()] == ["tamper"]
+    assert _status(stack) == ("ok", "ok")
+    assert stack.webhooks() == []
+    with stack.db() as s:
+        assert s.scalars(select(JobFinding)).all() == []
 
 
 def test_missed_run_alerts_and_recovers(stack):

@@ -19,9 +19,16 @@ Tier checks
     age verdict is made (the failure is the explanation), the ages are still reported.
 
 Tamper-level findings (any listed run window)
-    new hide/delete marker, unreported object, size anomaly (> 3x the median of the
-    previous 10 object sizes, kind ``anomaly``). Inconsistencies are only raised for the
+    new hide/delete marker, unreported object. Inconsistencies are only raised for the
     newest ``unchanged`` run so objects expiring by lifecycle never look like tampering.
+
+Warnings (issue #15)
+    Size anomalies, kind ``anomaly``, go to ``VerifyResult.warnings``, never to
+    ``findings``: they don't make a run ``not verified`` and don't fail health. Over the
+    current (latest) version of each key in the tier, the newest object is flagged when
+    it is more than ``factor`` times the *largest* of the previous up to 10 (a spike, not
+    a ramp), or less than ``1/factor`` of their *median* (a host emptied before backup).
+    At least 3 earlier objects are needed. ``factor`` None turns the check off.
 
 Lifecycle hides (issue #14)
     When a tier's listing carries a ``LifecycleRule``, a marker is *expected pruning*
@@ -49,7 +56,7 @@ NOT_APPLICABLE = "n/a"
 
 KIND_TAMPER = "tamper"  # new hide/delete marker, unreported object, hidden object
 KIND_INCONSISTENT = "inconsistent"  # unchanged claim contradicts the listing
-KIND_ANOMALY = "anomaly"  # object far larger than recent sizes
+KIND_ANOMALY = "anomaly"  # size warning: newest object far larger or smaller than recent ones
 
 FINEST_TIERS = ("frequent", "daily")
 SIZE_ANOMALY_FACTOR = 3
@@ -127,6 +134,7 @@ class VerifyInput:
     max_upload_age: timedelta  # effective: min(reported, server cap)
     known_marker_ids: frozenset[str] = frozenset()  # markers already alerted/acknowledged
     unreported_grace: timedelta = timedelta(minutes=15)  # report may still be in flight
+    size_anomaly_factor: float | None = SIZE_ANOMALY_FACTOR  # None: size check off
 
 
 @dataclass(frozen=True)
@@ -176,7 +184,8 @@ class TierAge:
 @dataclass(frozen=True)
 class VerifyResult:
     runs: tuple[RunVerdict, ...] = ()
-    findings: tuple[Finding, ...] = ()
+    findings: tuple[Finding, ...] = ()  # tamper level
+    warnings: tuple[Finding, ...] = ()  # size anomalies: shown and alerted, never unhealthy
     tier_ages: tuple[TierAge, ...] = ()
     not_verified: tuple[str, ...] = ()  # reasons, worst first
     stale: str | None = None  # reason, without the "stale: " prefix
@@ -188,9 +197,7 @@ class VerifyResult:
 
     @property
     def tamper_findings(self) -> tuple[Finding, ...]:
-        return tuple(
-            f for f in self.findings if f.kind in (KIND_TAMPER, KIND_INCONSISTENT, KIND_ANOMALY)
-        )
+        return tuple(f for f in self.findings if f.kind in (KIND_TAMPER, KIND_INCONSISTENT))
 
     @property
     def verified(self) -> bool:
@@ -383,27 +390,31 @@ def is_lifecycle_hide(
     return rule.hide_after - LIFECYCLE_SKEW <= age <= rule.hide_after + rule.slack
 
 
-def _size_anomalies(listing: TierListing) -> list[Finding]:
-    ordered = sorted(listing.versions, key=lambda v: v.last_modified)
+def size_anomalies(listing: TierListing, factor: float | None) -> list[Finding]:
+    """Size warnings for one tier listing (issue #15); ``factor`` None turns them off.
+
+    Only the current version of each key counts, so hidden or superseded versions
+    (lifecycle hides before deletion, #14) don't skew the window.
+    """
+    if factor is None:
+        return []
+    ordered = sorted((v for v in listing.versions if v.is_latest), key=lambda v: v.last_modified)
     if len(ordered) <= SIZE_ANOMALY_MIN_SAMPLES:
         return []
     newest = ordered[-1]
     history = [v.size for v in ordered[:-1]][-SIZE_ANOMALY_WINDOW:]
-    if len(history) < SIZE_ANOMALY_MIN_SAMPLES:
-        return []
+    detail = None
+    peak = max(history)
     median = statistics.median(history)
-    if median > 0 and newest.size > SIZE_ANOMALY_FACTOR * median:
-        ratio = newest.size / median
-        return [
-            Finding(
-                KIND_ANOMALY,
-                f"newest object {ratio:.1f}x the recent median size",
-                tier=listing.tier,
-                key=newest.key,
-                at=newest.last_modified,
-            )
-        ]
-    return []
+    if peak > 0 and newest.size > factor * peak:
+        detail = f"newest object {newest.size / peak:.1f}x the recent maximum size"
+    elif median > 0 and newest.size < median / factor:
+        detail = f"newest object {newest.size / median:.1f}x the recent median size"
+    if detail is None:
+        return []
+    return [
+        Finding(KIND_ANOMALY, detail, tier=listing.tier, key=newest.key, at=newest.last_modified)
+    ]
 
 
 def verify_job(inp: VerifyInput) -> VerifyResult:
@@ -418,6 +429,7 @@ def verify_job(inp: VerifyInput) -> VerifyResult:
     latest_claim = claims[-1] if claims else None
 
     findings: list[Finding] = []
+    warnings: list[Finding] = []
     verdicts: list[RunVerdict] = []
     for run in sorted(inp.runs, key=lambda r: r.received_at):
         if run.status == "uploaded":
@@ -467,7 +479,7 @@ def verify_job(inp: VerifyInput) -> VerifyResult:
                             at=v.last_modified,
                         )
                     )
-        findings.extend(_size_anomalies(item))
+        warnings.extend(size_anomalies(item, inp.size_anomaly_factor))
     # A hidden object in the latest uploaded claim is already covered by a marker finding;
     # surface it too so the reason does not depend on marker acknowledgements.
     if latest_claim is not None:
@@ -537,6 +549,7 @@ def verify_job(inp: VerifyInput) -> VerifyResult:
     return VerifyResult(
         runs=tuple(verdicts),
         findings=tuple(findings),
+        warnings=tuple(warnings),
         tier_ages=tuple(tier_ages),
         not_verified=tuple(dict.fromkeys(not_verified)),
         stale=stale,

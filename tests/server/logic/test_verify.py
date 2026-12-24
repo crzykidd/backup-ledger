@@ -151,29 +151,106 @@ def test_new_hide_marker_is_tamper_unless_known():
     assert not verify_job(vinput(runs, [lst], known_marker_ids=frozenset({"m1"}))).findings
 
 
-def test_size_anomaly():
-    sizes = [100, 110, 90, 105, 95, 100]
-    versions = [ver(f"j/daily/{i}", s, age=timedelta(days=10 - i)) for i, s in enumerate(sizes)]
-    versions.append(ver("j/daily/big", 10_000, age=H))
+def _sized(sizes, factor=3.0, extra_versions=()):
+    """A daily tier whose objects have ``sizes``, oldest first, all reported."""
+    n = len(sizes)
+    sizes = [int(sz) for sz in sizes]
+    versions = [ver(f"j/daily/{i}", sz, age=timedelta(days=n - i)) for i, sz in enumerate(sizes)]
     runs = [
-        uploaded(f"r{i}", f"j/daily/{i}", s, age=timedelta(days=10 - i))
-        for i, s in enumerate(sizes)
-    ] + [uploaded("rbig", "j/daily/big", 10_000)]
-    res = verify_job(vinput(runs, [listing(versions=versions)]))
-    anomalies = [f for f in res.findings if f.kind == KIND_ANOMALY]
-    assert len(anomalies) == 1
-    assert anomalies[0].reason.startswith("anomaly: newest object 100.0x")
-    assert res.runs[-1].verdict == VERIFIED
-
-
-def test_no_anomaly_at_normal_growth():
-    sizes = [100, 110, 90, 105, 250]
-    versions = [ver(f"j/daily/{i}", s, age=timedelta(days=10 - i)) for i, s in enumerate(sizes)]
-    runs = [
-        uploaded(f"r{i}", f"j/daily/{i}", s, age=timedelta(days=10 - i))
-        for i, s in enumerate(sizes)
+        uploaded(f"r{i}", f"j/daily/{i}", sz, age=timedelta(days=n - i))
+        for i, sz in enumerate(sizes)
     ]
-    assert not verify_job(vinput(runs, [listing(versions=versions)])).findings
+    lst = listing(versions=[*versions, *extra_versions])
+    return verify_job(vinput(runs, [lst], size_anomaly_factor=factor))
+
+
+MB = 1_000_000
+
+
+def test_size_spike_is_a_warning_not_a_finding():
+    res = _sized([100, 110, 90, 105, 95, 100, 10_000])
+    assert not res.findings and not res.tamper_findings
+    assert [(w.kind, w.tier, w.key) for w in res.warnings] == [(KIND_ANOMALY, "daily", "j/daily/6")]
+    assert res.warnings[0].reason == "anomaly: newest object 90.9x the recent maximum size"
+    assert res.runs[-1].verdict == VERIFIED
+    assert res.verified  # a warning does not make the job "not verified"
+
+
+def test_single_tenfold_jump_warns():
+    res = _sized([1.2 * MB] * 5 + [12 * MB])
+    assert res.warnings[0].reason == "anomaly: newest object 10.0x the recent maximum size"
+
+
+def test_steady_ramp_from_issue_15_is_quiet():
+    sizes = [1.17, 1.17, 1.17, 1.17, 1.39, 2.0, 4.45, 11.6]
+    for upto in range(4, len(sizes) + 1):
+        res = _sized([int(x * MB) for x in sizes[:upto]])
+        assert not res.findings and not res.warnings, sizes[:upto]
+
+
+def test_normal_growth_is_quiet():
+    res = _sized([100, 110, 90, 105, 250])
+    assert not res.findings and not res.warnings
+
+
+def test_spike_then_same_size_upload_clears():
+    assert _sized([1.2 * MB] * 5 + [12 * MB]).warnings
+    assert not _sized([1.2 * MB] * 5 + [12 * MB, 12 * MB]).warnings
+
+
+def test_shrink_below_a_third_of_the_median_warns():
+    res = _sized([100, 110, 90, 105, 100, 20])
+    assert [w.kind for w in res.warnings] == [KIND_ANOMALY]
+    assert res.warnings[0].reason == "anomaly: newest object 0.2x the recent median size"
+    assert not _sized([100, 110, 90, 105, 100, 40]).warnings
+
+
+def test_one_small_object_does_not_lower_the_shrink_baseline():
+    # the median ignores one earlier tiny object, so the next small one still warns
+    assert _sized([100, 100, 1, 100, 100, 20]).warnings
+
+
+def test_size_check_needs_three_earlier_objects():
+    assert not _sized([100, 100, 10_000]).warnings
+    assert not _sized([100, 100, 1]).warnings
+    assert _sized([100, 100, 100, 10_000]).warnings
+
+
+def test_size_factor_override_and_off():
+    sizes = [100, 100, 100, 100, 450]
+    assert _sized(sizes, factor=3.0).warnings
+    assert not _sized(sizes, factor=5.0).warnings
+    assert _sized([100, 100, 100, 100, 250], factor=2.0).warnings
+    assert not _sized([100, 100, 100, 100, 10_000], factor=None).warnings
+    assert not _sized([100, 100, 100, 100, 1], factor=None).warnings
+
+
+def test_size_history_ignores_hidden_and_non_latest_versions():
+    # big superseded and hidden versions would raise the maximum and hide the spike
+    old = [
+        ver("j/daily/0", 50 * MB, age=timedelta(days=9), latest=False, vid="old0"),
+        ver("j/daily/hidden", 50 * MB, age=timedelta(days=8), latest=False),
+    ]
+    res = _sized([MB] * 4 + [10 * MB], extra_versions=old)
+    assert [w.key for w in res.warnings] == ["j/daily/4"]
+    # a large non-latest newest version is not "the newest object" either
+    newer = [ver("j/daily/4", 100 * MB, age=timedelta(minutes=5), latest=False, vid="x")]
+    assert not _sized([MB] * 5, extra_versions=newer).warnings
+
+
+def test_warning_alongside_tamper_keeps_both_apart():
+    sizes = [100, 100, 100, 100, 10_000]
+    n = len(sizes)
+    versions = [ver(f"j/daily/{i}", sz, age=timedelta(days=n - i)) for i, sz in enumerate(sizes)]
+    runs = [
+        uploaded(f"r{i}", f"j/daily/{i}", sz, age=timedelta(days=n - i))
+        for i, sz in enumerate(sizes)
+    ]
+    lst = listing(versions=versions, markers=[marker("j/daily/x", vid="m1", latest=False)])
+    res = verify_job(vinput(runs, [lst]))
+    assert (KIND_TAMPER, "hide marker") in kinds(res)
+    assert all(f.kind != KIND_ANOMALY for f in res.findings)
+    assert [w.kind for w in res.warnings] == [KIND_ANOMALY]
 
 
 def test_effective_max_upload_age_and_tier_intervals():

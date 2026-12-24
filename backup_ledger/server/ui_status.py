@@ -20,6 +20,7 @@ from backup_ledger.server.logic import alerts as logic_alerts
 from backup_ledger.server.logic._fmt import fmt_age
 from backup_ledger.server.logic.schedule import ScheduleInput, expected_next_run
 from backup_ledger.server.logic.status import AWAITING, DISABLED, OK, PRECEDENCE
+from backup_ledger.server.logic.verify import KIND_ANOMALY
 from backup_ledger.server.models import (
     AlertEvent,
     BucketCheck,
@@ -83,9 +84,11 @@ def _settings():
     return current_app.extensions["bl_settings"]
 
 
-def _rank(state: str) -> int:
+def _rank(state: str, warned: bool = False) -> int:
     if state in PRECEDENCE:
         return PRECEDENCE.index(state)
+    if state == OK and warned:
+        return 39  # ok with a size warning: listed before plain ok
     return {"pending": 20, AWAITING: 30, OK: 40, DISABLED: 50}.get(state, 25)
 
 
@@ -131,6 +134,9 @@ def jobs():
         if pk is not None
     }
     runs = {r.id: r for r in db.scalars(select(Run).where(Run.id.in_(pks)))} if pks else {}
+    warnings: dict[int, list[str]] = {}
+    for f in db.scalars(select(JobFinding).where(JobFinding.kind == KIND_ANOMALY)):
+        warnings.setdefault(f.job_id, []).append(f.reason)
     items = []
     for job in rows:
         st = stored_status(job)
@@ -138,6 +144,7 @@ def jobs():
         upload = runs.get(job.last_upload_run_pk) if job.last_upload_run_pk else None
         change = runs.get(job.last_change_run_pk) if job.last_change_run_pk else None
         verified, verified_css = _verified_text(last)
+        warned = warnings.get(job.id, [])
         items.append(
             {
                 "job": job,
@@ -152,7 +159,8 @@ def jobs():
                 "verified_css": verified_css,
                 "next_due": next_due(job) if job.enabled and job.first_seen_at else None,
                 "size": upload.bytes if upload else None,
-                "rank": _rank(st.state) if job.enabled else _rank(DISABLED),
+                "warning": "; ".join(warned),
+                "rank": _rank(st.state, bool(warned)) if job.enabled else _rank(DISABLED),
             }
         )
     items.sort(key=lambda i: (i["rank"], i["job"].slug))
@@ -227,7 +235,9 @@ def job_detail(slug: str):
         ).all()
         for t in tiers
     }
-    findings = db.scalars(select(JobFinding).where(JobFinding.job_id == job.id)).all()
+    rows = db.scalars(select(JobFinding).where(JobFinding.job_id == job.id)).all()
+    findings = [f for f in rows if f.kind != KIND_ANOMALY]
+    warnings = [f for f in rows if f.kind == KIND_ANOMALY]
     pending_markers = sum(1 for f in findings if f.reason == HIDE_MARKER_REASON)
     source_run = db.get(Run, job.last_upload_run_pk) if job.last_upload_run_pk else None
     base = _settings().base_url or request.host_url.rstrip("/")
@@ -241,6 +251,7 @@ def job_detail(slug: str):
         tiers=tiers,
         verifications=verifications,
         findings=findings,
+        warnings=warnings,
         pending_markers=pending_markers or 0,
         source_run=source_run,
         groups=groups,
