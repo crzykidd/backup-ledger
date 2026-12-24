@@ -169,6 +169,13 @@ Start from [`examples/server`](examples/server): a compose service, `server.yml`
 `.env.example`. Run it behind a reverse proxy that terminates TLS, with `BL_BASE_URL`
 set to its public URL and `BL_TRUSTED_PROXIES` to the proxy's address.
 
+In `server.yml`, list one entry per bucket under `buckets:` with its list-only key, and
+set **`lifecycle_hide_after`** to the bucket's lifecycle "hide after" age (`3d` / `30d` /
+`180d` / `2557d` for the [documented ladder](docs/providers.md)). Hide markers the
+provider places on that schedule are then counted as expected pruning; left unset, every
+hide marker is reported as tamper. A job whose prefix has its own lifecycle rule in a
+shared bucket can override it with `jobs.<job>.lifecycle_hide_after.<tier>`.
+
 1. On first start the server writes a one-time setup token to `/data/setup-token` and
    logs where it is. Read it (`docker compose exec server cat /data/setup-token`), open
    `<BL_BASE_URL>/setup` and create the first admin. (Or set `BL_ADMIN_USER` and
@@ -179,10 +186,13 @@ set to its public URL and `BL_TRUSTED_PROXIES` to the proxy's address.
    verifies it against the bucket listing (every hour and shortly after each report).
 4. Point your monitor at `/health` (all jobs) or `/health/jobs/<job>`: `200 ok`, or
    `503` with a one-line reason. Set `BL_HEALTH_TOKEN` if the server is reachable beyond
-   your LAN.
+   your LAN. A **size warning** (the newest bundle more than 3x the recent maximum, or
+   under a third of the recent median) shows on the job and alerts at low priority but
+   keeps health at `200`. Tune it with `defaults.size_anomaly_factor` or per job with
+   `jobs.<job>.size_anomaly_factor` (a number above 1, or `off`).
 5. Add ntfy or webhook channels under `alerts:` in `server.yml` and press **Alerts →
    Send test alert**.
-6. The top-right badge shows the build: `v0.1.0` for a release, `0.1.0 · dev · 1a2b3c4`
+6. The top-right badge shows the build: `v0.1.1` for a release, `0.1.1 · dev · 1a2b3c4`
    (amber) for `:dev` and `:latest`-from-`main` builds. After an upgrade to a new release
    the UI shows that release's notes once per user; **Release notes** in the footer shows
    them again.
