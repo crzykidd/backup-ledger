@@ -1,11 +1,11 @@
 # backup-ledger
 
-![version](https://img.shields.io/badge/version-0.1.0-blue) ![status](https://img.shields.io/badge/status-early%20%E2%80%94%20use%20with%20caution-orange) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-0.1.1-blue) ![status](https://img.shields.io/badge/status-early%20%E2%80%94%20use%20with%20caution-orange) ![license](https://img.shields.io/badge/license-MIT-green)
 
 Off-site backups for self-hosted services that **stay safe when the backed-up host is
 compromised**, plus a small server that tells you whether they actually happened.
 
-> **Very early: use with caution.** 0.1.0 is the first release and has had one real
+> **Very early: use with caution.** 0.1.x is the first release series and has had one real
 > deployment. Config and report formats may change before 1.0. Several provider and app
 > behaviours are still *pending* prototype checks (B2 write-only keys, object lock and
 > lifecycle rules, the Forgejo and Komodo restores; see [design §10](docs/design.md)).
@@ -75,8 +75,8 @@ R2 and MinIO have recipes with their caveats.
 Both components ship as container images on GHCR, built for `linux/amd64`:
 
 ```sh
-docker pull ghcr.io/crzykidd/backup-ledger-agent:0.1.0
-docker pull ghcr.io/crzykidd/backup-ledger-server:0.1.0
+docker pull ghcr.io/crzykidd/backup-ledger-agent:0.1.1
+docker pull ghcr.io/crzykidd/backup-ledger-server:0.1.1
 ```
 
 | Tag | Meaning |
@@ -87,7 +87,7 @@ docker pull ghcr.io/crzykidd/backup-ledger-server:0.1.0
 | `sha-<short>` | one specific commit |
 
 The examples read the tag from `BL_TAG` (default `0`, the newest 0.x release); pin an
-exact version like `0.1.0`, or use `dev` to test unreleased fixes.
+exact version like `0.1.1`, or use `dev` to test unreleased fixes.
 
 What you need:
 
@@ -105,7 +105,7 @@ The agent image bundles everything it calls (`age`, `zstd`, `pg_dump` 15/16/17, 
 MariaDB client, `sqlite3`, `curl`, `jq`) and runs as uid 10001 with no Docker socket.
 
 Without Docker, for development or a workstation restore:
-`pip install 'backup-ledger[server] @ git+https://github.com/crzykidd/backup-ledger@v0.1.0'`
+`pip install 'backup-ledger[server] @ git+https://github.com/crzykidd/backup-ledger@v0.1.1'`
 (Python 3.12+; the agent also needs `age` and `zstd` on `PATH`).
 
 ## Examples
@@ -207,6 +207,24 @@ and tamper detection). They build the images themselves; set `BL_E2E_IMAGE` (age
 `BL_E2E_SERVER_IMAGE` (server) to use prebuilt images instead, as CI does.
 
 ## What's New
+
+### v0.1.1 (2026-12-24)
+
+Fixes for two false alarms seen in production, plus a version badge.
+
+- **Lifecycle hides are no longer tamper (#14).** Hide markers placed on schedule by
+  the bucket's own lifecycle rule no longer turn every job red once its finest tier
+  passes its lifecycle age. **Set `lifecycle_hide_after` on each bucket in `server.yml`**
+  to match its lifecycle rule (`3d` / `30d` / `180d` / `2557d` for the documented
+  ladder); left unset, every marker still alerts. Early, late or unmatched markers still
+  alert.
+- **Size anomaly is a warning (#15).** The newest object is compared to the largest of
+  the previous 10, so steady growth stays quiet and a sudden spike still fires; a new
+  shrink check flags a much smaller bundle. Size warnings keep health at 200 and alert
+  once at low priority. Tune or turn off per job with `size_anomaly_factor`.
+- **Server UI:** a version badge on every page, and each user sees a new release's notes
+  once after upgrading (**Release notes** in the footer any time).
+- Migrations `0003` and `0004` apply on start.
 
 ### v0.1.0 (2026-12-13)
 

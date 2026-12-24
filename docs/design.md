@@ -1,6 +1,6 @@
 # backup-ledger — design
 
-**Status:** 0.1.0 — shipped (agent and server; very early, use with caution). Items still
+**Status:** 0.1.1 — shipped (agent and server; very early, use with caution). Items still
 marked *unverified* are pending prototype checks (§10).
 Companion docs: [threat model](threat-model.md), [providers](providers.md),
 [decisions](decisions.md).
