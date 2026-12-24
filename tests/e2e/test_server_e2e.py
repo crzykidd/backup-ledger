@@ -212,7 +212,7 @@ class Stack:
 
     def stop(self) -> None:
         for c in (self.server, self.minio):
-            docker("rm", "-f", c, check=False)
+            docker("rm", "-f", "-v", c, check=False)
         docker("volume", "rm", "-f", self.data_vol, check=False)
         docker("network", "rm", self.net, check=False)
         if getattr(self, "built_tag", None):

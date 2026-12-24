@@ -139,4 +139,4 @@ def start_db(kind: str) -> DbServer:
 
 
 def stop_db(name: str) -> None:
-    subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+    subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
