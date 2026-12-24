@@ -27,7 +27,7 @@ from backup_ledger.server.models import (  # noqa: E402
     Verification,
 )
 from backup_ledger.server.worker import prune_history  # noqa: E402
-from tests.server.conftest import do_setup, post_form  # noqa: E402
+from tests.server.conftest import BASE, do_setup, post_form  # noqa: E402
 from tests.server.stack import SECRETS, Capture, Stack, start_stub  # noqa: E402
 
 
@@ -126,6 +126,51 @@ def test_hidden_object_is_tamper_alerted_once_and_acknowledged(stack):
         ("alert", "tamper"),
         ("recovery", "tamper"),
     ]
+
+
+def test_lifecycle_hide_is_expected_not_tamper(stack):
+    """Issue #14: a marker the bucket's lifecycle rule placed on schedule is no finding."""
+    from dataclasses import replace
+
+    from tests.server.stack import moto_lister
+
+    old, new = stack.key(), stack.key()
+    stack.put(old, 100)
+    stack.put(new, 110)
+    stack.post(stack.uploaded(old, 100, run_id="r1"))
+    stack.post(stack.uploaded(new, 110, run_id="r2"))
+    stack.hide(old)
+
+    def aged_lister(*args):
+        # moto stamps everything "now"; pretend `old` was uploaded 30 d 6 h before its marker
+        versions, markers = moto_lister(*args)
+        shift = timedelta(days=30, hours=6)
+        return [
+            replace(v, last_modified=v.last_modified - shift) if v.key == old else v
+            for v in versions
+        ], markers
+
+    stack.worker.lister = aged_lister
+    job_id = stack.job_id()
+    stack.worker.verify(job_id)
+    assert _status(stack)[0] == "tamper"  # lifecycle_hide_after unset: today's behaviour
+
+    stack.settings.config.buckets[0].lifecycle_hide_after = 30 * 86400
+    stack.worker.verify(job_id)
+    assert _status(stack) == ("ok", "ok")
+    assert _health(stack) == (200, "ok")
+    with stack.db() as s:
+        assert s.scalars(select(JobFinding)).all() == []
+        latest = s.scalars(select(Verification).order_by(Verification.id.desc())).first()
+        assert (latest.hide_markers, latest.lifecycle_hides) == (0, 1)
+
+    # The job page shows the count; acknowledging leaves lifecycle markers alone.
+    do_setup(stack.client, stack.settings)
+    page = stack.client.get("/jobs/forgejo", base_url=BASE).get_data(as_text=True)
+    assert "Lifecycle hides" in page
+    post_form(stack.client, "/jobs/forgejo/acknowledge", {}, page="/jobs/forgejo")
+    with stack.db() as s:
+        assert s.scalar(select(KnownMarker)).acknowledged_at is None
 
 
 def test_hiding_the_latest_object_is_tamper_even_when_acknowledged(stack):

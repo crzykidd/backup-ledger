@@ -1328,16 +1328,20 @@ buckets:                          # list-only keys, secrets from env
     region: us-west-004
     key_id_env: BL_LIST_FREQUENT_KEY_ID
     key_env: BL_LIST_FREQUENT_KEY
+    lifecycle_hide_after: 3d      # = the bucket's lifecycle hide age (§6.3, §8); optional
   - name: backups-example-daily
     endpoint: https://s3.us-west-004.backblazeb2.com
     region: us-west-004
     key_id_env: BL_LIST_DAILY_KEY_ID
     key_env: BL_LIST_DAILY_KEY
+    lifecycle_hide_after: 30d
+    lifecycle_slack: 2d           # how late the provider may run the rule (default 2d)
   - name: backups-example-weekly
     endpoint: https://s3.us-west-004.backblazeb2.com
     region: us-west-004
     key_id_env: BL_LIST_WEEKLY_KEY_ID
     key_env: BL_LIST_WEEKLY_KEY
+    lifecycle_hide_after: 180d
 defaults:
   max_upload_age_limit: 48h       # the server uses min(reported max_upload_age, this)
   overlap_alert_after: 3          # consecutive overlaps before an alert
@@ -1350,6 +1354,8 @@ jobs:                             # optional per-job overrides; jobs are created
   sonarr:
     schedule_override: "0 4 * * *"   # e.g. before the first report
     enabled: true
+    lifecycle_hide_after:            # per-prefix lifecycle rule in a shared bucket (§8)
+      daily: 60d                     # overrides that bucket's lifecycle_hide_after
 alerts:
   - type: ntfy
     url: https://ntfy.example.com/backups
@@ -1361,6 +1367,12 @@ health:
   token_env: BL_HEALTH_TOKEN         # optional, §6.5
 ```
 
+- **`lifecycle_hide_after`** (per bucket, optional; per job and tier under `jobs:` for a
+  per-prefix rule) tells verification the provider's lifecycle hide age, so markers the
+  rule places on schedule are not tamper (§6.3). Whole days, at least `1d`. Unset keeps
+  every marker a finding. A value at or below `defaults.max_upload_age_limit` loads but
+  logs a warning on start (§8: the lifecycle age must stay well above `max_upload_age`).
+  `lifecycle_slack` (per bucket, default `2d`) is how late the rule may run.
 - **CLI** (`backup-ledger-server`): `serve`, `db upgrade`, `db check`,
   `token new --job <job> [--rotate]`, `token revoke --job <job>`,
   `user create [--admin] <name>`, `user reset-password <name>`, `alerts test` (sends a
@@ -1382,7 +1394,7 @@ admins also see the admin pages.
 | **Change password** | every user | Current + new password; forced after an admin reset or for new users |
 | **Jobs** (home) | all | One row per job: name, status badge (§6.3) or *awaiting first report*, **last run** result (`uploaded` / `unchanged` / `failed` / `missed`) and time, **last change** (time of the last upload whose `content_hash` differed from the one before), **last upload**, newest object size, next due, **verified** (✓ / ✗ / pending, with age), last error, overlaps if any. Admins: **New job**, **Rotate token**, **Disable / Enable**, **Delete** (typed confirmation; deletes the job's history, never storage) |
 | **New job** / **token shown once** | admin | Job name (same rules as the agent's `job`); the minted token as `BL_REPORT_TOKEN=…`, shown once |
-| **Job detail** | all | Config summary from the latest report (recipe, sources, schedule, tiers and buckets, `skip_unchanged`), run history (paged, 50 rows a page), verification history per tier, current findings (admins get **Acknowledge hide markers**, audit-logged), the health endpoint URL (without any token). Admins also get rotate / revoke token, disable / enable, delete |
+| **Job detail** | all | Config summary from the latest report (recipe, sources, schedule, tiers and buckets, `skip_unchanged`), run history (paged, 50 rows a page), verification history per tier (with hide markers and expected **lifecycle hides**), current findings (admins get **Acknowledge hide markers**, audit-logged), the health endpoint URL (without any token). Admins also get rotate / revoke token, disable / enable, delete |
 | **Run detail** | all | Timeline, per-source status and sizes, `content_hash`, object keys per tier (or, for `unchanged`, the upload it matches, with a link), agent version, redacted error |
 | **Buckets** | all | Endpoint, bucket, list-key id (last 4 characters only; the key is never shown), last listing time and result |
 | **Alerts** | all | Configured channels (the URL's host only, never a path, topic or secret), recent alert events. Admins: **Send test alert** (POST + CSRF, audit-logged) |
@@ -1507,13 +1519,40 @@ the listing contradicts. A job's badge shows the worst current state; precedence
 inconsistency/tamper > `not verified` > `stale` > `missed` > `failed` > overlaps > ok.
 
 - **Tamper signals** raise an alert even when the newest object is fine: a new
-  hide/delete marker under the job's prefix (a write-only key on B2 can hide files by
-  name — it can't delete locked versions, but hiding is a red flag), an `unchanged`
+  hide/delete marker under the job's prefix that isn't the lifecycle rule's own
+  scheduled hide (a write-only key on B2 can hide files by name — it can't delete
+  locked versions, but hiding is a red flag), an `unchanged`
   run pointing at a missing or hidden object (inconsistency, above), an object the agent
   never reported, or an object far larger than the job's recent sizes. Details:
-  - **Hide markers and acknowledgement.** A marker is a finding until an admin
-    **acknowledges** it on the job page. Acknowledging stores the markers' version IDs
-    in `known_markers` and is audit-logged (`finding.acknowledged`); from then on the
+  - **Lifecycle hides are expected, not tamper** (issue #14). The bucket setup (§8)
+    *requires* lifecycle rules that hide every object after N days, so without this rule
+    every job would go permanently red once its finest tier passed its lifecycle age.
+    When `lifecycle_hide_after` is set for the tier's bucket (or the job's prefix, §6.1),
+    a marker is **expected pruning** and raises no finding when the version it hid was
+    uploaded `hide_after` earlier, within `[hide_after − 1 h, hide_after + slack]`
+    (slack default 2 d: B2 runs rules once a day and was seen about half a day late;
+    S3 rounds to midnight UTC and runs asynchronously). The hidden version is the newest
+    version of the same key modified at or before the marker; whether the marker is
+    still the latest version doesn't matter. If **no version of the key is left**
+    (lifecycle deletes the hidden version a day after hiding, and the marker may outlive
+    it for a while), the upload time in the agent's object name
+    (`<YYYYMMDDTHHMMSSZ>-…`, §4.3) stands in. A key with versions but none older than
+    the marker, a name without a time, a marker outside the window, or a tier without
+    `lifecycle_hide_after` keeps today's rule: `tamper: hide marker`. S3 delete markers
+    are treated the same way. Why this is safe: a stolen write-only key can only fake a
+    "lifecycle-aged" hide of an object that is already as old as the lifecycle age, which
+    the provider is about to hide anyway, and lock ≥ lifecycle age keeps the version
+    restorable either way; a hide earlier than that still alerts
+    ([threat model](threat-model.md), position 1). The `object hidden` finding on the
+    latest claim and the `unchanged` inconsistency check don't look at this rule at all:
+    a lifecycle hide of the newest claim still alerts, because it means `max_upload_age`
+    or the lifecycle age is set wrong. The job page shows expected hides per
+    verification as **Lifecycle hides** (`verifications.lifecycle_hides`), so they stay
+    visible without being findings.
+  - **Hide markers and acknowledgement.** A marker that is not expected pruning is a
+    finding until an admin **acknowledges** it on the job page. Acknowledging stores the
+    version IDs of the markers that are current findings in `known_markers` (lifecycle
+    hides are left alone) and is audit-logged (`finding.acknowledged`); from then on the
     marker is passed to verification as known. Only acknowledged markers are known:
     merely having *alerted* does not hide a marker, so a tamper status stays failing
     (with reminders) until someone looks. A reported object that is hidden *now* stays a
@@ -1632,7 +1671,8 @@ run_uploads(id, run_pk, tier, bucket, object_key, etag, bytes, is_reference)
 run_sources(id, run_pk, name, type, status, bytes, files)   -- uploaded/failed runs only
 run_overlaps(id, job_id, tick_at, reported_in_run_pk)       -- only if an agent sends tick times
 verifications(id, job_id, tier, checked_at, newest_key, newest_bytes, newest_at,
-              matched_run_pk, hide_markers, unknown_objects, status, detail)
+              matched_run_pk, hide_markers, lifecycle_hides, unknown_objects, status,
+              detail)
 bucket_checks(id, bucket, checked_at, status, detail)
 alert_events(id, job_id, kind, state, sent_at, channel, detail)   -- job_id NULL for tests
 alert_states(id, job_id, kind, failing, last_sent_at, reason)      -- UNIQUE(job_id, kind)
@@ -1889,6 +1929,11 @@ retention is set **per bucket**, so each tier is a bucket (§4.6).
 - `max_upload_age` (default 24 h) must stay well below the finest tier's lock and
   lifecycle age (3 days here), so the object an `unchanged` run points to still exists
   when the server verifies it (§6.3).
+- Set `lifecycle_hide_after` on each bucket in `server.yml` to the bucket's lifecycle
+  hide age (3d / 30d / 180d / 2557d here), so the markers the rule creates read as
+  expected pruning rather than tamper (§6.3). For a per-prefix rule in a shared bucket,
+  set it per job and tier under `jobs:` (§6.1). If the two disagree, every lifecycle
+  hide is a `tamper: hide marker` finding again, which is loud but safe.
 - Lifecycle rules don't delete a locked version, so lock ≥ lifecycle age guarantees the
   floor even if a rule is misconfigured. (Whether B2 lifecycle **hides** a still-locked
   file early and then waits, or waits to hide, is **Unverified** — either way the version
@@ -1991,7 +2036,12 @@ with the exact key capabilities the design uses. Record results in
 2. **Lifecycle + default lock per bucket.** Bucket with Object Lock, default retention
    1 day (test), lifecycle hide after 1 day / delete 1 day after hide. Upload, watch it
    for 3–4 days: locked version can't be deleted with an admin key before expiry; it is
-   gone after. Confirm what the lifecycle does to a still-locked file.
+   gone after. Confirm what the lifecycle does to a still-locked file, and whether the
+   hide marker is removed together with the hidden version after
+   `daysFromHidingToDeleting` or lingers alone for a while (the lifecycle-hide rule, §6.3,
+   falls back to the time in the object name for a lone marker). Partial real-world
+   evidence (issue #14, see decisions 2026-12-24): lifecycle hides land about 3.5 days
+   after upload on a 3-day rule.
 3. **List-only key.** `listFiles` only, bucket-restricted: `ListObjectVersions` works and
    shows hide markers; `GetObject` fails.
 4. **Home Assistant scheduled backups in a container install.** Automatic backups

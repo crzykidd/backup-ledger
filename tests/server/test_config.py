@@ -96,3 +96,86 @@ def test_example_server_config_parses():
 
     path = Path(__file__).resolve().parents[2] / "examples" / "server" / "server.yml"
     parse_server_config(path.read_text())
+
+
+LIFECYCLE = """
+buckets:
+  - name: backups-example-frequent
+    endpoint: https://s3.example.com
+    key_id_env: BL_LIST_FREQUENT_KEY_ID
+    key_env: BL_LIST_FREQUENT_KEY
+    lifecycle_hide_after: 3d
+  - name: backups-example-daily
+    endpoint: https://s3.example.com
+    key_id_env: BL_LIST_DAILY_KEY_ID
+    key_env: BL_LIST_DAILY_KEY
+    lifecycle_hide_after: 30d
+    lifecycle_slack: 3d
+  - name: backups-example-weekly
+    endpoint: https://s3.example.com
+    key_id_env: BL_LIST_WEEKLY_KEY_ID
+    key_env: BL_LIST_WEEKLY_KEY
+jobs:
+  forgejo:
+    lifecycle_hide_after:
+      daily: 60d
+"""
+
+
+def test_lifecycle_hide_after_per_bucket_and_job():
+    cfg = parse_server_config(LIFECYCLE)
+    day = 86400
+    assert cfg.buckets[0].lifecycle_hide_after == 3 * day
+    assert cfg.buckets[0].lifecycle_slack == 2 * day  # default
+    assert cfg.lifecycle_for("sonarr", "frequent", "backups-example-frequent") == (3 * day, 2 * day)
+    assert cfg.lifecycle_for("sonarr", "daily", "backups-example-daily") == (30 * day, 3 * day)
+    # the job's per-prefix override wins over the bucket; the slack stays the bucket's
+    assert cfg.lifecycle_for("forgejo", "daily", "backups-example-daily") == (60 * day, 3 * day)
+    # unset: every marker stays a finding
+    assert cfg.lifecycle_for("sonarr", "weekly", "backups-example-weekly") is None
+    assert cfg.warnings() == []
+
+
+def test_lifecycle_hide_after_unset_by_default():
+    cfg = parse_server_config(FULL)
+    assert cfg.buckets[0].lifecycle_hide_after is None
+    assert cfg.lifecycle_for("forgejo-db", "daily", "backups-example-daily") is None
+
+
+@pytest.mark.parametrize(
+    "snippet, match",
+    [
+        ("    lifecycle_hide_after: 12h\n", "whole days"),
+        ("    lifecycle_hide_after: soon\n", "expected a duration"),
+        ("    lifecycle_slack: -1\n", "negative"),
+    ],
+)
+def test_lifecycle_bad_bucket_values(snippet, match):
+    text = FULL.replace(
+        "    key_env: BL_LIST_DAILY_KEY\n", "    key_env: BL_LIST_DAILY_KEY\n" + snippet
+    )
+    with pytest.raises(ConfigError, match=match):
+        parse_server_config(text)
+
+
+def test_lifecycle_job_override_unknown_tier():
+    text = FULL.replace(
+        "    grace: 15m\n", "    grace: 15m\n    lifecycle_hide_after:\n      hourly: 3d\n"
+    )
+    with pytest.raises(ConfigError, match="unknown tier"):
+        parse_server_config(text)
+
+
+def test_lifecycle_at_or_below_the_upload_age_cap_warns(tmp_path, caplog):
+    text = FULL.replace(
+        "    key_env: BL_LIST_DAILY_KEY\n",
+        "    key_env: BL_LIST_DAILY_KEY\n    lifecycle_hide_after: 2d\n",
+    )
+    cfg = parse_server_config(text)
+    (warning,) = cfg.warnings()
+    assert "buckets[backups-example-daily]" in warning and "max_upload_age_limit (2d)" in warning
+    path = tmp_path / "server.yml"
+    path.write_text(text)
+    with caplog.at_level("WARNING", logger="backup_ledger.server.config"):
+        Settings.from_env({"BL_SERVER_CONFIG": str(path), "BL_DATA_DIR": str(tmp_path)})
+    assert any("lifecycle_hide_after (2d)" in r.message for r in caplog.records)

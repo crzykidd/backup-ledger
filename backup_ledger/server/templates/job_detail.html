@@ -92,16 +92,17 @@
 {% else %}<p>None.</p>{% endif %}
 
 <h2>Verification history</h2>
+<p>Lifecycle hides are hide markers the provider's lifecycle rule placed on schedule (the bucket's <code>lifecycle_hide_after</code> in <code>server.yml</code>); they are expected and raise no finding.</p>
 {% for tier, rows in verifications.items() %}
 <h3>{{ tier }}</h3>
 {% if rows %}
 <table>
-  <thead><tr><th scope="col">Checked</th><th scope="col">Result</th><th scope="col">Newest object</th><th scope="col">Size</th><th scope="col">Hide markers</th><th scope="col">Unknown objects</th><th scope="col">Detail</th></tr></thead>
+  <thead><tr><th scope="col">Checked</th><th scope="col">Result</th><th scope="col">Newest object</th><th scope="col">Size</th><th scope="col">Hide markers</th><th scope="col">Lifecycle hides</th><th scope="col">Unknown objects</th><th scope="col">Detail</th></tr></thead>
   <tbody>
   {% for v in rows %}
     <tr><td>{{ v.checked_at|dt }}</td><td>{{ v.status }}</td>
       <td>{{ v.newest_at|dt if v.newest_at else '-' }}</td><td>{{ v.newest_bytes|size }}</td>
-      <td>{{ v.hide_markers }}</td><td>{{ v.unknown_objects }}</td><td>{{ v.detail or '' }}</td></tr>
+      <td>{{ v.hide_markers }}</td><td>{{ v.lifecycle_hides }}</td><td>{{ v.unknown_objects }}</td><td>{{ v.detail or '' }}</td></tr>
   {% endfor %}
   </tbody>
 </table>

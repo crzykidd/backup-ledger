@@ -5,6 +5,75 @@ top. One entry per decision. The why and what was rejected, not the diff.
 
 ---
 
+## 2026-12-24 — Lifecycle hides are expected pruning, not tamper (issue #14)
+
+- **Problem.** Every unacknowledged hide marker was `tamper: hide marker`, but the bucket
+  setup we document (§8, providers §2) requires lifecycle rules that hide every object
+  after N days. A real deployment's `frequent` tier (3-day hide) went red with 47 markers
+  after five days; every `daily` tier would follow at 30 days, `weekly` at 180.
+- **Where the hide age lives.** `buckets[].lifecycle_hide_after` (optional Duration,
+  whole days, ≥ `1d`) plus `buckets[].lifecycle_slack` (default `2d`), and a per-job,
+  per-tier override `jobs.<job>.lifecycle_hide_after.<tier>` for the per-prefix rules in a
+  shared bucket that §8 already allows. The bucket value covers the documented ladder
+  (one rule per bucket); the override is one dict, because without it an operator with a
+  longer per-job rule would have to leave the bucket unset (red) or set it wrong for
+  that job. Slack stays per bucket: it describes the provider's timing, not the job's.
+  Unset = today's behaviour, so nothing changes silently for existing configs.
+- **Matching rule.** A marker is expected when the version it hid was uploaded
+  `hide_after` earlier, within `[hide_after − 1 h, hide_after + slack]`. 1 h is clock
+  skew (fixed, not configurable); 2 d slack covers B2's once-a-day runs (seen ~0.5 day
+  late) and S3's round-to-midnight plus async expiry. The hidden version is the newest
+  version of the key with `last_modified ≤ marker` (with several versions, the one that
+  was current when the marker landed; a re-upload after the hide doesn't matter, so
+  `is_latest` on the marker is ignored). S3 delete markers use the same rule.
+  - **Lone marker** (no version of the key left): the upload time comes from the
+    agent's object name (`…/<YYYYMMDDTHHMMSSZ>-<run>.tar.zst.age`). The issue proposed
+    "no version → tamper"; rejected as the only rule, because lifecycle deletes the
+    hidden version a day after hiding and, at least on S3, the expired delete marker is
+    removed by a later pass, so a lone marker is a normal transient that would flap the
+    alert. A name without a parseable time stays tamper, and so does a key whose
+    versions are all newer than the marker.
+  - **Rejected:** a marker-age-only rule ("marker older than hide_after + delete days is
+    pruned"; it says nothing about when the object was uploaded), and auto-acknowledging
+    lifecycle markers (it would survive a later config fix and blur the audit log).
+- **Security argument.** A stolen write-only key (threat model position 1) can hide its
+  own files by name. Under the rule it can do so silently only for an object already at
+  the lifecycle age, which the provider is about to hide anyway, and lock ≥ lifecycle age
+  keeps that version restorable either way. Any earlier hide still alerts. `object
+  hidden` on the latest claim and the `unchanged` inconsistency check don't consult the
+  rule, so hiding what matters (the newest objects) is caught exactly as before. Key-name
+  times are written by the agent, but a host can only backdate names of objects it
+  uploads itself; for a legitimate object the version stays listed until its lock ends,
+  so the version rule (not the name) decides any early hide. Residual: a hide inside the
+  window (at most about an hour before the provider's own run) and an operator setting
+  `lifecycle_hide_after` shorter than the real rule (then real early hides go silent).
+  Recorded in the threat model.
+- **Cross-check.** A hide age at or below `defaults.max_upload_age_limit` loads but logs
+  a warning on start (§8 already says it must stay well above `max_upload_age`). A
+  warning, not an error, because the effective `max_upload_age` per job is
+  `min(reported, cap)` and is only known from reports; a per-job check at verify time
+  was rejected as noise in the verification path.
+- **UI and acknowledgement.** Expected hides raise no finding; each `verifications` row
+  gets `lifecycle_hides` (migration `0004`), shown as a column next to hide markers, and
+  `hide_markers` now counts only markers that are findings. **Acknowledge hide markers**
+  acknowledges only the markers listed as findings (before, every unacknowledged marker
+  of the job, which would have swept in dozens of lifecycle hides).
+- **Prototype check 2 evidence.** The deployment in #14 (B2, 3-day default lock, lifecycle
+  hide after 3 days, delete 1 day after hiding) shows: B2 lifecycle hides land about 3.5
+  days after upload on a 3-day rule (rules run once a day, about half a day of lag), and
+  they appear to the server's list-only key as delete markers in `ListObjectVersions`
+  (consistent with check 3). It does **not** show what lifecycle does to a still-locked
+  file, because lock equals the hide age here (the lock had just ended when the hide
+  landed), and it doesn't show whether the marker is removed with the hidden version
+  after `daysFromHidingToDeleting`: 47 markers after five days of an hourly job is
+  consistent with markers going away about a day after hiding, but skip-unchanged makes
+  the upload count unknown, so it isn't conclusive. The *unverified* markers in
+  providers §2 and design §8 stay; check 2 now also asks the lone-marker question.
+- **No security-model change.** No new rights for the agent or the server; the server
+  still only lists.
+
+---
+
 ## 2026-12-24 — Commit and push to `dev` without the per-commit y/n
 
 - **What.** Deviation from `handoff-prompt-workflow` 2.0.0 step 6 ("ask `y/n`, never

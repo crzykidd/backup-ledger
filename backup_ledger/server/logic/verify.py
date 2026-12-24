@@ -22,13 +22,22 @@ Tamper-level findings (any listed run window)
     new hide/delete marker, unreported object, size anomaly (> 3x the median of the
     previous 10 object sizes, kind ``anomaly``). Inconsistencies are only raised for the
     newest ``unchanged`` run so objects expiring by lifecycle never look like tampering.
+
+Lifecycle hides (issue #14)
+    When a tier's listing carries a ``LifecycleRule``, a marker is *expected pruning*
+    (no finding) if the version it hid was uploaded ``hide_after`` earlier, within
+    ``[hide_after - LIFECYCLE_SKEW, hide_after + slack]``. The hidden version is the
+    newest version of the same key modified at or before the marker. A marker with no
+    version of its key left (lifecycle already deleted it) is timed from the upload time
+    in the agent's object key instead. Anything else stays ``tamper: hide marker``.
 """
 
 from __future__ import annotations
 
+import re
 import statistics
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from ._fmt import fmt_age
 from .listing import DeleteMarker, ObjectVersion
@@ -46,6 +55,11 @@ FINEST_TIERS = ("frequent", "daily")
 SIZE_ANOMALY_FACTOR = 3
 SIZE_ANOMALY_WINDOW = 10
 SIZE_ANOMALY_MIN_SAMPLES = 3
+LIFECYCLE_SKEW = timedelta(hours=1)  # clock skew between agent, provider and lifecycle runs
+DEFAULT_LIFECYCLE_SLACK = timedelta(days=2)  # B2 runs rules once a day and can lag
+
+# <YYYYMMDDTHHMMSSZ>-<run_id[:8]>.tar.zst.age, the agent's object name (design §4.3)
+_KEY_TIME_RE = re.compile(r"(?:^|/)(\d{8}T\d{6}Z)-[^/]*$")
 
 _FIXED_INTERVALS = {
     "daily": timedelta(days=1),
@@ -86,12 +100,21 @@ class ReportedRun:
 
 
 @dataclass(frozen=True)
+class LifecycleRule:
+    """The provider lifecycle hide age for one tier's prefix, as the operator configured it."""
+
+    hide_after: timedelta
+    slack: timedelta = DEFAULT_LIFECYCLE_SLACK
+
+
+@dataclass(frozen=True)
 class TierListing:
     tier: str
     bucket: str
     versions: tuple[ObjectVersion, ...] = ()
     markers: tuple[DeleteMarker, ...] = ()
     error: str | None = None  # listing itself failed (bad key, provider error)
+    lifecycle: LifecycleRule | None = None  # unset: every marker is a finding
 
 
 @dataclass(frozen=True)
@@ -160,6 +183,8 @@ class VerifyResult:
     listing_errors: tuple[str, ...] = ()
     newest_verified_upload_at: datetime | None = None
     latest_claim: RunVerdict | None = field(default=None)
+    # (tier, marker version id) of markers matched to the lifecycle rule: no finding
+    lifecycle_markers: frozenset[tuple[str, str]] = frozenset()
 
     @property
     def tamper_findings(self) -> tuple[Finding, ...]:
@@ -322,6 +347,42 @@ def _verify_unchanged(
     return RunVerdict(run.run_id, run.status, overall, detail, tuple(tiers))
 
 
+def key_upload_time(key: str) -> datetime | None:
+    """The upload time encoded in the agent's object name, or None if it carries none."""
+    match = _KEY_TIME_RE.search(key)
+    if match is None:
+        return None
+    try:
+        return datetime.strptime(match.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def is_lifecycle_hide(
+    m: DeleteMarker, versions: tuple[ObjectVersion, ...], rule: LifecycleRule
+) -> bool:
+    """True when ``m`` is the provider's lifecycle rule hiding an object on schedule.
+
+    The hidden version is the newest version of ``m.key`` modified at or before the
+    marker. If the key has no version left at all (lifecycle deletes the hidden version
+    a day after hiding), the time in the object key stands in for its upload time. A key
+    with versions, but none before the marker, does not match.
+    """
+    same_key = [v for v in versions if v.key == m.key]
+    before = [v for v in same_key if v.last_modified <= m.last_modified]
+    uploaded_at: datetime | None
+    if before:
+        uploaded_at = max(before, key=lambda v: v.last_modified).last_modified
+    elif same_key:
+        return False
+    else:
+        uploaded_at = key_upload_time(m.key)
+    if uploaded_at is None:
+        return False
+    age = m.last_modified - uploaded_at
+    return rule.hide_after - LIFECYCLE_SKEW <= age <= rule.hide_after + rule.slack
+
+
 def _size_anomalies(listing: TierListing) -> list[Finding]:
     ordered = sorted(listing.versions, key=lambda v: v.last_modified)
     if len(ordered) <= SIZE_ANOMALY_MIN_SAMPLES:
@@ -376,10 +437,14 @@ def verify_job(inp: VerifyInput) -> VerifyResult:
         if r.unchanged_since:
             reported_keys.update(u.key for u in r.unchanged_since.uploads)
     window_start = min((r.received_at for r in inp.runs), default=None)
+    lifecycle_markers: set[tuple[str, str]] = set()
     for item in inp.listings:
         if item.error:
             continue
         for m in item.markers:
+            if item.lifecycle is not None and is_lifecycle_hide(m, item.versions, item.lifecycle):
+                lifecycle_markers.add((item.tier, m.version_id))
+                continue
             if m.version_id not in inp.known_marker_ids:
                 findings.append(
                     Finding(
@@ -478,4 +543,5 @@ def verify_job(inp: VerifyInput) -> VerifyResult:
         listing_errors=listing_errors,
         newest_verified_upload_at=newest_verified,
         latest_claim=verdict_by_id[latest_claim.run_id] if latest_claim else None,
+        lifecycle_markers=frozenset(lifecycle_markers),
     )

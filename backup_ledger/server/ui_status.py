@@ -11,7 +11,7 @@ from itertools import islice
 from typing import Any
 
 from flask import abort, current_app, redirect, request, url_for
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from backup_ledger.server import alerting, audit, hooks
 from backup_ledger.server.app import get_db
@@ -25,12 +25,11 @@ from backup_ledger.server.models import (
     BucketCheck,
     Job,
     JobFinding,
-    KnownMarker,
     Run,
     Verification,
 )
 from backup_ledger.server.ui import _page, actor, admin_required, bp, client_ip
-from backup_ledger.server.worker import acknowledge_markers
+from backup_ledger.server.worker import HIDE_MARKER_REASON, acknowledge_markers
 
 PAGE_SIZE = 50
 TIER_ORDER = ("frequent", "daily", "weekly", "long")
@@ -229,11 +228,7 @@ def job_detail(slug: str):
         for t in tiers
     }
     findings = db.scalars(select(JobFinding).where(JobFinding.job_id == job.id)).all()
-    pending_markers = db.scalar(
-        select(func.count())
-        .select_from(KnownMarker)
-        .where(KnownMarker.job_id == job.id, KnownMarker.acknowledged_at.is_(None))
-    )
+    pending_markers = sum(1 for f in findings if f.reason == HIDE_MARKER_REASON)
     source_run = db.get(Run, job.last_upload_run_pk) if job.last_upload_run_pk else None
     base = _settings().base_url or request.host_url.rstrip("/")
     override = _settings().config.jobs.get(job.slug)

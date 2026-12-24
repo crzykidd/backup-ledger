@@ -77,18 +77,34 @@ class _Cached:
     computed_at: datetime
 
 
+HIDE_MARKER_REASON = "tamper: hide marker"
+
+
 def acknowledge_markers(db: Session, job: Job, *, actor: str, ip: str | None = None) -> int:
-    """Mark every unacknowledged hide marker of ``job`` as known (audit-logged).
+    """Mark every hide marker that is a current finding of ``job`` as known (audit-logged).
 
     Acknowledged markers stop being tamper findings. This is the operator saying "I did
-    that" (or "I looked at it"). Returns how many markers were acknowledged.
+    that" (or "I looked at it"). Markers matched to a lifecycle rule are not findings and
+    are left alone. Returns how many markers were acknowledged.
     """
     now = datetime.now(UTC)
-    rows = db.scalars(
-        select(KnownMarker).where(
-            KnownMarker.job_id == job.id, KnownMarker.acknowledged_at.is_(None)
+    shown = {
+        (f.tier, f.object_key)
+        for f in db.scalars(
+            select(JobFinding).where(
+                JobFinding.job_id == job.id, JobFinding.reason == HIDE_MARKER_REASON
+            )
         )
-    ).all()
+    }
+    rows = [
+        r
+        for r in db.scalars(
+            select(KnownMarker).where(
+                KnownMarker.job_id == job.id, KnownMarker.acknowledged_at.is_(None)
+            )
+        )
+        if (r.tier, r.object_key) in shown
+    ]
     for row in rows:
         row.acknowledged_at = now
         row.acknowledged_by = actor[:64]
@@ -351,6 +367,12 @@ class Worker:
             key = self.settings.environ.get(cfg.key_env, "")
         if cfg is None or not key_id or not key:
             return lv.TierListing(tier, bucket, error="no list key configured for this bucket")
+        rule = self.settings.config.lifecycle_for(job.slug, tier, bucket)
+        lifecycle = (
+            lv.LifecycleRule(timedelta(seconds=rule[0]), timedelta(seconds=rule[1]))
+            if rule
+            else None
+        )
         try:
             versions, markers = self.lister(
                 cfg.endpoint, cfg.region or "", key_id, key, bucket, f"{job.slug}/{tier}/"
@@ -359,7 +381,7 @@ class Worker:
             return lv.TierListing(tier, bucket, error=alerting.redact(str(exc), self.settings))
         except Exception as exc:  # noqa: BLE001 - a listing problem must never end the loop
             return lv.TierListing(tier, bucket, error=f"listing failed: {type(exc).__name__}")
-        return lv.TierListing(tier, bucket, tuple(versions), tuple(markers))
+        return lv.TierListing(tier, bucket, tuple(versions), tuple(markers), lifecycle=lifecycle)
 
     def verify(self, job_id: int) -> JobStatus | None:
         """List, verify and evaluate one job. Returns its new status."""
@@ -518,7 +540,17 @@ class Worker:
                     matched_run_pk=keyed_runs.get(age.newest_key)
                     if age and age.newest_key
                     else None,
-                    hide_markers=sum(1 for m in item.markers if m.version_id not in acknowledged),
+                    hide_markers=sum(
+                        1
+                        for m in item.markers
+                        if m.version_id not in acknowledged
+                        and (item.tier, m.version_id) not in result.lifecycle_markers
+                    ),
+                    lifecycle_hides=sum(
+                        1
+                        for m in item.markers
+                        if (item.tier, m.version_id) in result.lifecycle_markers
+                    ),
                     unknown_objects=sum(
                         1 for f in tier_findings if f.detail == "unreported object"
                     ),

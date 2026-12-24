@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Server: hide markers placed by the bucket's own lifecycle rule are no longer reported as
+  `tamper: hide marker`, which turned every job permanently red once its finest tier
+  passed its lifecycle age (issue #14). New optional `server.yml` field
+  `buckets[].lifecycle_hide_after` (set it to the bucket's lifecycle hide age: `3d`,
+  `30d`, `180d`, `2557d` for the documented ladder), `buckets[].lifecycle_slack`
+  (default `2d`) and, for a per-prefix rule in a shared bucket,
+  `jobs.<job>.lifecycle_hide_after.<tier>`. A marker that lands within
+  `[hide_after - 1h, hide_after + slack]` of the hidden object's upload counts as an
+  expected **lifecycle hide** (shown per verification on the job page, migration `0004`
+  adds `verifications.lifecycle_hides`); anything earlier, later or unmatched still
+  alerts, and hiding the latest claimed object still reports `object hidden`. Unset keeps
+  the old behaviour. A hide age at or below `max_upload_age_limit` logs a warning on
+  start. **Acknowledge hide markers** now acknowledges only the markers listed as
+  findings.
+
 ### Added
 
 - Server UI: a version badge top right on every page. Release builds show `v0.1.0`

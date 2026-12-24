@@ -224,7 +224,9 @@ class Verification(Base):
     newest_bytes: Mapped[int | None] = mapped_column(Integer)
     newest_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     matched_run_pk: Mapped[int | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"))
-    hide_markers: Mapped[int] = mapped_column(Integer, default=0)
+    hide_markers: Mapped[int] = mapped_column(Integer, default=0)  # markers that are findings
+    # markers matched to the bucket's lifecycle rule (expected pruning, no finding)
+    lifecycle_hides: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     unknown_objects: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(32))
     detail: Mapped[str | None] = mapped_column(Text)
