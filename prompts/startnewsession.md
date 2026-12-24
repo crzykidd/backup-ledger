@@ -3,7 +3,7 @@
 Read this first in a new session, then wait for commands. This is not a handoff prompt:
 it has no frontmatter and never moves to `done/`. Update it at the end of each session.
 
-*Last updated: 2026-12-24.*
+*Last updated: 2026-12-24 (end of session).*
 
 ## Read at start
 
@@ -24,13 +24,39 @@ verifies with list-only keys, tracks runs and alerts. One Python package, two im
 
 - **v0.1.0 released 2026-12-13** (tag on `main`, images `:0.1.0`/`:0`/`:latest`). It's
   running in production on the maintainer's homelab, with B2 as the provider.
-- `dev` is ahead of `main` with unreleased work (see `CHANGELOG.md` `[Unreleased]`): the
-  server UI version badge and the per-user what's-new notice (migration `0003`), plus
-  the CI split into Test and Integration jobs.
+- `dev` is ahead of `main` with unreleased work. `CHANGELOG.md` `[Unreleased]` has all
+  of it:
+  - The server UI version badge and the per-user what's-new notice (migration `0003`).
+  - The CI split into Test and Integration jobs.
+  - **#14 fixed** (`81694d8`): on-schedule lifecycle hide markers are counted as
+    expected pruning, not tamper. Operators must set `lifecycle_hide_after` per bucket
+    (with an optional per-job, per-tier override) to get this; unset keeps the old
+    behaviour. Adds migration `0004`.
+  - **#15 fixed** (`c543ec9`): the size check compares to the largest of the last 10
+    current versions, with a new shrink check. Size anomalies are now **warnings**:
+    health stays 200, a low-priority alert is sent, and `size_anomaly_factor` can be set
+    per job or turned off.
+  - `876422e`: test containers are removed with `-v`. Leaked anonymous volumes (about
+    30 GB) had filled the disk.
+- #14 and #15 stay open on GitHub until `dev` merges to `main`, since the `Closes #N`
+  lines only take effect then.
 - The maintainer files deployment findings as GitHub issues ("check the issues board").
-  Fixes land on `dev`. `Closes #N` only takes effect when `dev` merges to `main`.
+  Fixes land on `dev`.
 - The B2 provider prototype checks are still **pending** (`docs/providers.md`). They're
-  tracked, but they don't block anything.
+  tracked, but they don't block anything. #14's production data is recorded in
+  `docs/decisions.md` as partial evidence for check 2, but doesn't settle it.
+
+## Running the tests locally
+
+- There's no `.venv` in the repo. Make one, e.g. in the scratchpad, with
+  `pip install -e '.[server,dev]'`. **The `server` extra is required.** Without it,
+  every server test is skipped without any warning and pytest reports only about 411
+  tests.
+- The full suite is **about 666 tests and takes about 2–2.5 minutes**, including Docker
+  databases and e2e. Give pytest a timeout of 400 s or more, or run it in the
+  background.
+- Docker must have free disk space. If tests fail with "no space left on device", check
+  `df -h /` and `docker system df`, and ask before pruning.
 
 ## How we work here
 
@@ -47,23 +73,14 @@ verifies with list-only keys, tracks runs and alerts. One Python package, two im
 - Releases go through `/release-prep <version>` (on `dev`, opens a PR) and then
   `/release-cut`, only after the PR is merged and `main` CI is green.
 
-## Next steps (open as of 2026-12-24)
+## Next steps (open as of end of session 2026-12-24)
 
-1. **#14: lifecycle-pruned hide markers reported as tamper.** Every job goes red once
-   its finest tier passes the lifecycle hide age. The frequent tier is already red, and
-   daily tiers will follow at about 30 days. This is the most urgent one. It changes the
-   tamper rules in `docs/design.md` (and touches `threat-model.md`), so it starts with a
-   **design (Opus) prompt** before code. The issue proposes `lifecycle_hide_after` plus
-   slack on `BucketConfig`, matching each marker to its hidden version's age.
-2. **#15: false size anomaly on steady growth.** `_size_anomalies()` compares only to a
-   lagging median. The issue lists five options (a previous-object step factor,
-   self-clearing, acknowledge, per-job tuning or warning severity, current versions
-   only). Pick a combination, update the design, then code.
-3. **Housekeeping, low priority.**
-   - The homelab-configs registry `projects/backup-ledger/README.md` is stale
-     ("planning, no code", `0.0.0`, "TBD"). The maintainer lands that change; give
-     them a diff.
-   - `DOCS_TO_SYNC` in `.claude/commands/release-prep.md` is still "TBD (build phase)".
-     Fill it in (at least `docs/design.md`) before the next release prep.
-4. After #14 and #15 are fixed and the maintainer is happy, run `/release-prep 0.2.0` (or
-   the next version they choose).
+1. **Release 0.2.0** when the maintainer is ready: `/release-prep 0.2.0` on `dev`, which
+   opens the PR to `main`, then `/release-cut` once it's merged and `main` CI is green.
+   Before prep, fill in `DOCS_TO_SYNC` in `.claude/commands/release-prep.md`; it's still
+   "TBD (build phase)" and should include at least `docs/design.md`. The release notes
+   should tell operators to set `lifecycle_hide_after` on their buckets.
+2. **Check the issues board** for new deployment findings (`gh issue list`).
+3. **Housekeeping, low priority.** The homelab-configs registry
+   `projects/backup-ledger/README.md` is stale ("planning, no code", `0.0.0`, "TBD").
+   The maintainer lands that change; give them a diff.
