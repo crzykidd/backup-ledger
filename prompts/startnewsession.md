@@ -22,29 +22,29 @@ verifies with list-only keys, tracks runs and alerts. One Python package, two im
 
 ## Where things stand
 
-- **v0.1.0 released 2026-12-13** (tag on `main`, images `:0.1.0`/`:0`/`:latest`). It's
-  running in production on the maintainer's homelab, with B2 as the provider.
-- `dev` is ahead of `main` with unreleased work. `CHANGELOG.md` `[Unreleased]` has all
-  of it:
-  - The server UI version badge and the per-user what's-new notice (migration `0003`).
-  - The CI split into Test and Integration jobs.
-  - **#14 fixed** (`81694d8`): on-schedule lifecycle hide markers are counted as
-    expected pruning, not tamper. Operators must set `lifecycle_hide_after` per bucket
-    (with an optional per-job, per-tier override) to get this; unset keeps the old
-    behaviour. Adds migration `0004`.
-  - **#15 fixed** (`c543ec9`): the size check compares to the largest of the last 10
-    current versions, with a new shrink check. Size anomalies are now **warnings**:
-    health stays 200, a low-priority alert is sent, and `size_anomaly_factor` can be set
-    per job or turned off.
-  - `876422e`: test containers are removed with `-v`. Leaked anonymous volumes (about
-    30 GB) had filled the disk.
-- #14 and #15 stay open on GitHub until `dev` merges to `main`, since the `Closes #N`
-  lines only take effect then.
+- **v0.1.1 released 2026-12-24** (tag `v0.1.1` on `main` at `a5056a9`; images `:0.1.1`,
+  `:0` and `:latest` for both agent and server). v0.1.0 was released 2026-12-13. It's
+  running in production on the maintainer's homelab, with B2 as the provider; the
+  infra session does the upgrade.
+- 0.1.1 contains:
+  - #14: on-schedule lifecycle hide markers are counted as expected pruning, not tamper.
+    It needs `lifecycle_hide_after` set per bucket in `server.yml`.
+  - #15: size anomalies are warnings compared to the recent maximum, with a new shrink
+    check.
+  - The version badge and the per-user what's-new notice.
+  - Migrations `0003` and `0004`.
+  - The CodeQL redirect hardening on the release-notes "Got it" form.
+  - Upgrade notes at the top of the `[0.1.1]` changelog section: back up `/data`, since
+    0.1.0 won't start on the migrated database; set the hide age; size warnings don't
+    fail `/health`.
+- #14 and #15 are closed. `[Unreleased]` is empty.
+- **Branches:** #16 was **squash-merged**, then `main` was merged back into `dev`
+  (`689e819`) so they share history again. After any future squash-merged release PR,
+  do the same, or use "Create a merge commit" for release PRs.
 - The maintainer files deployment findings as GitHub issues ("check the issues board").
   Fixes land on `dev`.
-- The B2 provider prototype checks are still **pending** (`docs/providers.md`). They're
-  tracked, but they don't block anything. #14's production data is recorded in
-  `docs/decisions.md` as partial evidence for check 2, but doesn't settle it.
+- The B2 provider prototype checks are still **pending** (`docs/providers.md`). #14's
+  production data is partial evidence for check 2, recorded in `docs/decisions.md`.
 
 ## Running the tests locally
 
@@ -75,12 +75,23 @@ verifies with list-only keys, tracks runs and alerts. One Python package, two im
 
 ## Next steps (open as of end of session 2026-12-24)
 
-1. **Release 0.2.0** when the maintainer is ready: `/release-prep 0.2.0` on `dev`, which
-   opens the PR to `main`, then `/release-cut` once it's merged and `main` CI is green.
-   Before prep, fill in `DOCS_TO_SYNC` in `.claude/commands/release-prep.md`; it's still
-   "TBD (build phase)" and should include at least `docs/design.md`. The release notes
-   should tell operators to set `lifecycle_hide_after` on their buckets.
-2. **Check the issues board** for new deployment findings (`gh issue list`).
-3. **Housekeeping, low priority.** The homelab-configs registry
+1. **Check the issues board** (`gh issue list`). The open follow-ups from 0.1.1 are:
+   - **#20 (bug):** the release-notes renderer shows literal `**` when bold contains a
+     code span. It's a small fix in `server/release_notes.py`. Until then, avoid
+     backticks inside bold in `CHANGELOG.md`.
+   - **#17:** a second size anomaly doesn't alert while one is active. Wait for real
+     data.
+   - **#18:** the shrink check may warn after a legitimate drop from a sustained larger
+     size. Wait for real data.
+   - **#19:** a clear error when an older image starts on a newer database (today it's
+     a raw Alembic error).
+   - Plus any new deployment findings from the 0.1.1 upgrade.
+2. **Before the next `/release-prep`:** fill in `DOCS_TO_SYNC` in
+   `.claude/commands/release-prep.md`. It's still "TBD (build phase)" and should include
+   at least `docs/design.md`.
+3. **Nobody has looked at the new UI in a browser yet:** the size-warning tag, the
+   Warnings table and the Lifecycle hides column. Tests only check the page content.
+   Worth a look on a deployed `:latest`.
+4. **Housekeeping, low priority.** The homelab-configs registry
    `projects/backup-ledger/README.md` is stale ("planning, no code", `0.0.0`, "TBD").
    The maintainer lands that change; give them a diff.
